@@ -284,9 +284,11 @@
                 <option value="findings">Relevant Findings</option>
               </select>
             </div>
-            <div><label>Scope Filter (Search IDs or Officer IDs, comma-separated)</label><input id="insp-scope-vals" placeholder="CIA-OSINT-2026-000001" /></div>
+            <div><label>Scope Filter (Search IDs or Officer IDs, comma-separated)</label><input id="insp-scope-vals" placeholder="CIA-OSINT-2026-000001 or CIA-OFF-2026-000004" /></div>
+            <div><label>Date From (UTC, for Date Range scope)</label><input id="insp-date-from" type="datetime-local" /></div>
+            <div><label>Date To (UTC, for Date Range scope)</label><input id="insp-date-to" type="datetime-local" /></div>
             <div><label>Requested Duration (Hours, 1–168)</label><input id="insp-hours" type="number" min="1" max="168" value="24" required /></div>
-            <div><label>Reason for Inspection</label><input id="insp-reason" required minlength="10" placeholder="Routine quarterly compliance verification" /></div>
+            <div style="grid-column:span 2"><label>Reason for Inspection</label><input id="insp-reason" required minlength="10" placeholder="Routine quarterly compliance verification" /></div>
             <div style="grid-column:1/-1"><button class="btn" type="submit">Submit Inspection Request to Cell Admin</button></div>
           </form>
           <div id="hq-insp-msg" class="alert hidden"></div>
@@ -877,6 +879,8 @@
       e.preventDefault();
       const scopeType = document.getElementById('insp-scope-type').value;
       const rawVals = document.getElementById('insp-scope-vals').value.split(',').map(s => s.trim()).filter(Boolean);
+      const dfRaw = (document.getElementById('insp-date-from').value || '').trim();
+      const dtRaw = (document.getElementById('insp-date-to').value || '').trim();
       const body = {
         target_cell_id: document.getElementById('insp-cell-id').value,
         purpose_category: document.getElementById('insp-purpose').value,
@@ -885,6 +889,8 @@
         requested_duration_hours: parseInt(document.getElementById('insp-hours').value, 10) || 24,
         officer_ids: scopeType === 'officer_history' ? rawVals : [],
         search_ids: (scopeType === 'search_ids' || scopeType === 'findings') ? rawVals : [],
+        date_from: (scopeType === 'date_range' && dfRaw) ? new Date(dfRaw + 'Z').toISOString() : null,
+        date_to: (scopeType === 'date_range' && dtRaw) ? new Date(dtRaw + 'Z').toISOString() : null,
       };
       try {
         const r = await apiFetch('/hq/inspection-requests', { method: 'POST', body: JSON.stringify(body) });

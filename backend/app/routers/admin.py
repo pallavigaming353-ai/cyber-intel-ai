@@ -18,7 +18,7 @@ Provides:
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -49,7 +49,10 @@ def admin_overview(
 ) -> dict[str, Any]:
     """Return real-time operational, OSINT search, export, and security metrics."""
     db = request.app.state.db
-    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day_start_dt = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end_dt = day_start_dt + timedelta(days=1)
+    day_start_iso = day_start_dt.isoformat()
+    day_end_iso = day_end_dt.isoformat()
 
     with db.connection() as conn:
         counts = conn.execute(
@@ -66,8 +69,8 @@ def admin_overview(
         inv_count = conn.execute("SELECT COUNT(*) AS c FROM investigations").fetchone()["c"]
         searches_total = conn.execute("SELECT COUNT(*) AS c FROM osint_runs").fetchone()["c"]
         searches_today = conn.execute(
-            "SELECT COUNT(*) AS c FROM osint_runs WHERE created_at LIKE ?",
-            (f"{today_prefix}%",),
+            "SELECT COUNT(*) AS c FROM osint_runs WHERE created_at >= ? AND created_at < ?",
+            (day_start_iso, day_end_iso),
         ).fetchone()["c"]
         exports_total = conn.execute("SELECT COUNT(*) AS c FROM export_logs").fetchone()["c"]
         active_sessions = conn.execute(
@@ -138,7 +141,7 @@ def list_officers(
 def get_officer_search_history(
     user_id: str,
     request: Request,
-    _admin: OfficerProfile = Depends(require_permission("admin:officers:read")),
+    _admin: OfficerProfile = Depends(require_permission("investigations:read_all")),
 ) -> dict[str, Any]:
     """Return complete officer-wise investigation, OSINT search, and export history."""
     db = request.app.state.db
@@ -354,6 +357,16 @@ def approve_officer(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only a Super Admin can grant the super_admin role.",
         )
+    if admin.role == Role.HQ_ADMIN and payload.role in (Role.SUPER_ADMIN, Role.ADMIN, Role.AUDITOR):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="HQ Admin cannot assign unrestricted admin or auditor roles; only Super Admin may grant them.",
+        )
+    if payload.custom_permissions is not None and admin.role != Role.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a Super Admin can assign custom permissions.",
+        )
 
     db = request.app.state.db
     now = utc_now_iso()
@@ -373,6 +386,14 @@ def approve_officer(
                 detail=f"Officer is already approved with Officer ID {target['officer_id']}.",
             )
 
+        assigned_cell_id = payload.cyber_cell_id.strip().upper() if payload.cyber_cell_id else None
+        if assigned_cell_id:
+            cell_row = conn.execute(
+                "SELECT cell_id FROM cyber_cells WHERE cell_id = ?", (assigned_cell_id,)
+            ).fetchone()
+            if not cell_row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cyber Cell not found.")
+
         officer_id = target["officer_id"] or db.generate_next_officer_id(conn)
         conn.execute(
             """
@@ -382,6 +403,7 @@ def approve_officer(
                 department = COALESCE(?, department),
                 designation = COALESCE(?, designation),
                 jurisdiction = COALESCE(?, jurisdiction),
+                cyber_cell_id = COALESCE(?, cyber_cell_id),
                 permissions_json = ?,
                 account_status = ?,
                 approval_status = ?,
@@ -397,6 +419,7 @@ def approve_officer(
                 payload.department.strip() if payload.department else None,
                 payload.designation.strip() if payload.designation else None,
                 payload.jurisdiction.strip() if payload.jurisdiction else None,
+                assigned_cell_id,
                 json.dumps(perms),
                 AccountStatus.APPROVED.value,
                 ApprovalStatus.APPROVED.value,
@@ -495,6 +518,16 @@ def update_officer_role(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only a Super Admin can assign the super_admin role.",
         )
+    if admin.role == Role.HQ_ADMIN and payload.role in (Role.SUPER_ADMIN, Role.ADMIN, Role.AUDITOR):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="HQ Admin cannot assign unrestricted admin or auditor roles; only Super Admin may grant them.",
+        )
+    if payload.permissions is not None and admin.role != Role.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a Super Admin can assign custom permissions.",
+        )
 
     db = request.app.state.db
     now = utc_now_iso()
@@ -509,6 +542,14 @@ def update_officer_role(
         if not target:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Officer not found.")
 
+        assigned_cell_id = payload.cyber_cell_id.strip().upper() if payload.cyber_cell_id else None
+        if assigned_cell_id:
+            cell_row = conn.execute(
+                "SELECT cell_id FROM cyber_cells WHERE cell_id = ?", (assigned_cell_id,)
+            ).fetchone()
+            if not cell_row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cyber Cell not found.")
+
         old_role = target["role"]
         conn.execute(
             """
@@ -516,6 +557,7 @@ def update_officer_role(
             SET role = ?,
                 department = COALESCE(?, department),
                 jurisdiction = COALESCE(?, jurisdiction),
+                cyber_cell_id = COALESCE(?, cyber_cell_id),
                 permissions_json = ?,
                 updated_at = ?
             WHERE id = ?
@@ -524,6 +566,7 @@ def update_officer_role(
                 payload.role.value,
                 payload.department.strip() if payload.department else None,
                 payload.jurisdiction.strip() if payload.jurisdiction else None,
+                assigned_cell_id,
                 json.dumps(new_perms),
                 now,
                 user_id,

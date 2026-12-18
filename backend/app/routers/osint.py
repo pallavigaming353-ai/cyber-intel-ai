@@ -399,6 +399,41 @@ def execute_direct_osint_search(
             )
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
 
+    associated_case_id = (payload.case_id or "").strip() or None
+    if associated_case_id is not None:
+        with db.connection() as conn:
+            case_row = conn.execute(
+                "SELECT * FROM investigations WHERE case_id = ?", (associated_case_id,)
+            ).fetchone()
+            if not case_row:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Associated investigation case not found.",
+                )
+            shared_with = json.loads(case_row["shared_with_json"] or "[]")
+            can_access = (
+                case_row["owner_user_id"] == officer.id
+                or officer.id in shared_with
+                or "investigations:read_all" in officer.permissions
+            )
+            if not can_access:
+                record_audit_event(
+                    conn,
+                    action="osint.unauthorized_case_run_blocked",
+                    actor_user_id=officer.id,
+                    actor_officer_id=officer.officer_id,
+                    actor_role=officer.role.value,
+                    severity="security_alert",
+                    target_type="investigation",
+                    target_id=associated_case_id,
+                    ip_address=ip,
+                    details={"owner_officer_id": case_row["owner_officer_id"]},
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: you are not authorised to associate searches with this investigation.",
+                )
+
     target_value = payload.identifier_value.strip()
     mod_name = payload.module.value
 
@@ -462,7 +497,7 @@ def execute_direct_osint_search(
                 officer.id,
                 officer.officer_id or "",
                 officer.cyber_cell_id,
-                payload.case_id,
+                associated_case_id,
                 mod_name,
                 masked_target,
                 target_sha256,

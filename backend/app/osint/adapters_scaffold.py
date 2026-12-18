@@ -21,9 +21,11 @@ from app.models import DataStatus
 from app.osint.base import (
     OSINTAdapter,
     OSINTFinding,
+    SSRFBlockedError,
     safe_get_json,
     safe_get_text,
     status_from_outcome,
+    validate_public_http_url,
 )
 
 E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
@@ -86,25 +88,13 @@ KNOWN_SOCIAL_PLATFORMS = {
 }
 
 
-def _is_safe_public_web_host(host: str) -> bool:
-    """Prevent SSRF by rejecting loopback, private, link-local, or internal hosts."""
-    h = (host or "").strip().lower().rstrip(".")
-    if not h or h in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or h.endswith((".local", ".internal", ".localhost")):
-        return False
+def _is_safe_public_web_url(url: str) -> bool:
+    """Validate URL scheme, port, hostname, and ALL resolved A/AAAA IPs against SSRF."""
     try:
-        ip_obj = ipaddress.ip_address(h)
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        ):
-            return False
+        validate_public_http_url(url)
         return True
-    except ValueError:
-        return "." in h and bool(re.match(r"^(?!-)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$", h))
+    except SSRFBlockedError:
+        return False
 
 
 class PhoneOSINTAdapter(OSINTAdapter):
@@ -386,11 +376,10 @@ class WebOSINTAdapter(OSINTAdapter):
         timeout = settings.osint_http_timeout_seconds
         findings: list[OSINTFinding] = []
 
-        # 1. Live public HTTP metadata inspection if target is a URL or domain
-        url_candidate = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
-        parsed = urlparse(url_candidate)
-        host = (parsed.hostname or "").lower()
-        if _is_safe_public_web_host(host):
+        # 1. Live public HTTP metadata inspection if target is a valid public HTTP/HTTPS URL or domain
+        # Preserve explicit non-HTTP schemes (e.g. ftp://, file://, gopher://) so SSRF validator rejects them.
+        url_candidate = cleaned if "://" in cleaned else f"https://{cleaned}"
+        if _is_safe_public_web_url(url_candidate):
             findings.append(self._inspect_public_http(url_candidate, http_client, timeout))
 
         # 2. Optional Google Custom Search JSON API

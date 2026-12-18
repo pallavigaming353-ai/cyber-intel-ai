@@ -324,6 +324,7 @@ class MultiCellGovernanceTests(unittest.TestCase):
                 "purpose_category": "administrative_inspection",
                 "reason": "Testing anti-self-approval safeguard.",
                 "scope_type": "officer_history",
+                "officer_ids": [env["o1a_oid"]],
                 "requested_duration_hours": 4,
             },
         ).json()["request_id"]

@@ -35,8 +35,9 @@ class OSINTOrchestrator:
         http_client_factory: Optional[Callable[[], httpx.Client]] = None,
     ) -> None:
         self.settings = settings
+        # Disable automatic redirects so every redirect hop is explicitly SSRF-validated
         self._http_client_factory = http_client_factory or (
-            lambda: httpx.Client(timeout=settings.osint_http_timeout_seconds, follow_redirects=True)
+            lambda: httpx.Client(timeout=settings.osint_http_timeout_seconds, follow_redirects=False)
         )
         self._adapters: dict[str, OSINTAdapter] = {
             "domain": DomainOSINTAdapter(),

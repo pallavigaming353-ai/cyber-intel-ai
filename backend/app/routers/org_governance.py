@@ -154,11 +154,21 @@ def _fetch_scoped_cell_searches(conn: Any, req_row: Any) -> list[dict[str, Any]]
     date_from_dt = _parse_utc(scope.get("date_from")) if scope.get("date_from") else None
     date_to_dt = _parse_utc(scope.get("date_to")) if scope.get("date_to") else None
 
+    # Defense-in-depth: never fall back to returning all cell records on empty scope filters
+    if scope_type == "search_ids" and not allowed_search_ids:
+        return []
+    if scope_type == "officer_history" and not allowed_officer_ids:
+        return []
+    if scope_type == "findings" and not allowed_search_ids and not allowed_officer_ids:
+        return []
+    if scope_type == "date_range" and date_from_dt is None and date_to_dt is None:
+        return []
+
     matched: list[dict[str, Any]] = []
     for r in rows:
         if scope_type == "search_ids" and r["search_id"] not in allowed_search_ids:
             continue
-        if scope_type == "officer_history" and allowed_officer_ids and r["officer_id"] not in allowed_officer_ids:
+        if scope_type == "officer_history" and r["officer_id"] not in allowed_officer_ids:
             continue
         if scope_type == "date_range":
             created_dt = _parse_utc(r["created_at"])
@@ -377,22 +387,53 @@ def create_hq_inspection_request(
     req_id = f"INSP-{datetime.now(timezone.utc).year}-{uuid.uuid4().hex[:8].upper()}"
     ip = get_client_ip(request)
 
-    if payload.scope_type.value == "search_ids" and not payload.search_ids:
+    clean_officer_ids = [o.strip() for o in payload.officer_ids if o.strip()]
+    clean_search_ids = [s.strip() for s in payload.search_ids if s.strip()]
+    clean_date_from: Optional[str] = None
+    clean_date_to: Optional[str] = None
+
+    if payload.scope_type.value == "search_ids" and not clean_search_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="scope_type='search_ids' requires at least one Search ID.",
         )
-    if payload.scope_type.value == "date_range" and not (payload.date_from or payload.date_to):
+    if payload.scope_type.value == "officer_history" and not clean_officer_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="scope_type='date_range' requires date_from and/or date_to.",
+            detail="scope_type='officer_history' requires at least one Officer ID.",
         )
+    if payload.scope_type.value == "findings" and not (clean_search_ids or clean_officer_ids):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="scope_type='findings' requires at least one Search ID or Officer ID.",
+        )
+    if payload.scope_type.value == "date_range":
+        if not (payload.date_from or payload.date_to):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="scope_type='date_range' requires date_from and/or date_to.",
+            )
+        try:
+            df_dt = _parse_utc(payload.date_from) if payload.date_from else None
+            dt_dt = _parse_utc(payload.date_to) if payload.date_to else None
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid ISO-8601 timestamp in date_from/date_to.",
+            ) from exc
+        if df_dt and dt_dt and df_dt > dt_dt:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="date_from must be earlier than or equal to date_to.",
+            )
+        clean_date_from = df_dt.isoformat() if df_dt else None
+        clean_date_to = dt_dt.isoformat() if dt_dt else None
 
     scope_obj = {
-        "officer_ids": [o.strip() for o in payload.officer_ids if o.strip()],
-        "search_ids": [s.strip() for s in payload.search_ids if s.strip()],
-        "date_from": payload.date_from,
-        "date_to": payload.date_to,
+        "officer_ids": clean_officer_ids if payload.scope_type.value in ("officer_history", "findings") else [],
+        "search_ids": clean_search_ids if payload.scope_type.value in ("search_ids", "findings") else [],
+        "date_from": clean_date_from,
+        "date_to": clean_date_to,
     }
 
     with db.connection() as conn:
@@ -475,6 +516,27 @@ def _assert_active_hq_grant(conn: Any, request_id: str, hq_admin: OfficerProfile
     ).fetchone()
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inspection request not found.")
+    if row["hq_requester_user_id"] != hq_admin.id and hq_admin.role != Role.SUPER_ADMIN:
+        record_audit_event(
+            conn,
+            action="hq_inspection.unauthorized_access_blocked",
+            actor_user_id=hq_admin.id,
+            actor_officer_id=hq_admin.officer_id,
+            actor_role=hq_admin.role.value,
+            severity="security_alert",
+            target_type="hq_inspection_request",
+            target_id=request_id,
+            ip_address=ip,
+            details={
+                "reason": "requester_mismatch",
+                "grant_requester_user_id": row["hq_requester_user_id"],
+                "target_cell_id": row["target_cell_id"],
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Inspection access denied: only the requesting HQ Admin may access this approved grant.",
+        )
     row = _sync_expiry_if_needed(conn, row, ip)
     if row["status"] != "approved":
         record_audit_event(

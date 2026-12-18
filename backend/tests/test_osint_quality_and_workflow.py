@@ -21,6 +21,7 @@ import hashlib
 import os
 import sys
 import unittest
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -217,8 +218,8 @@ def _make_quality_transport(mode: str = "healthy") -> httpx.MockTransport:
                 },
             )
 
-        # Public HTTP target inspection
-        if "synthetic-case.example" in url:
+        # Public HTTP target inspection (supports pinned-IP requests with Host header)
+        if "synthetic-case.example" in url or request.headers.get("host", "").startswith("synthetic-case.example"):
             return httpx.Response(
                 200,
                 text="<html><head><title>Synthetic Case Portal</title></head><body>OK</body></html>",
@@ -345,12 +346,13 @@ class OSINTQualityAndWorkflowTests(unittest.TestCase):
             },
         ).json()["case_id"]
 
-        # Domain + Web + Threat
-        res = client.post(
-            f"/api/v1/investigations/{case_id}/osint/run",
-            headers=hdr,
-            json={"modules": ["domain", "web", "threat"]},
-        )
+        # Domain + Web + Threat (mock DNS for RFC 2606 .example test host -> public IP)
+        with mock.patch("app.osint.base.resolve_host_ips", return_value=["93.184.216.34"]):
+            res = client.post(
+                f"/api/v1/investigations/{case_id}/osint/run",
+                headers=hdr,
+                json={"modules": ["domain", "web", "threat"]},
+            )
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()
         by_cat = {f["category"]: f for f in body["findings"]}
