@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CYBER INTEL AI — Authorised Investigation Platform</title>
+  <style>
+    :root {
+      --bg: #080d1a;
+      --surface: #0f172a;
+      --surface-2: #162036;
+      --border: #1e2d4a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #2563eb;
+      --accent-2: #38bdf8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    .hidden { display: none !important; }
+    /* Auth Shell */
+    .auth-wrap {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at top, #132245 0%, var(--bg) 60%);
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .brand-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--accent-2);
+      box-shadow: 0 0 12px var(--accent-2);
+    }
+    .brand h1 { font-size: 1.25rem; letter-spacing: 0.08em; font-weight: 700; }
+    .tagline { color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+    .tab-btn {
+      flex: 1; padding: 9px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--muted); cursor: pointer; font-weight: 600;
+    }
+    .tab-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    label { display: block; font-size: 0.78rem; color: var(--muted); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+    input, select, textarea {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0a1224; color: var(--text);
+      font-size: 0.92rem;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent-2); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 10px 16px; border-radius: 8px; border: none;
+      background: var(--accent); color: #fff; font-weight: 600; cursor: pointer;
+      font-size: 0.9rem;
+    }
+    .btn:hover { filter: brightness(1.1); }
+    .btn-sm { padding: 6px 10px; font-size: 0.78rem; }
+    .btn-ok { background: var(--ok); }
+    .btn-danger { background: var(--danger); }
+    .btn-ghost { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+    .alert {
+      margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem;
+      border: 1px solid var(--border); background: var(--surface-2);
+    }
+    .alert.err { border-color: rgba(239,68,68,.5); color: #fecaca; background: rgba(239,68,68,.12); }
+    .alert.ok { border-color: rgba(16,185,129,.5); color: #a7f3d0; background: rgba(16,185,129,.12); }
+    /* App Layout */
+    .layout { display: grid; grid-template-columns: 250px 1fr; min-height: 100vh; }
+    .sidebar {
+      background: var(--surface); border-right: 1px solid var(--border);
+      padding: 18px 14px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .nav-section {
+      font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em;
+      color: var(--muted); margin: 14px 8px 4px;
+    }
+    .nav-item {
+      padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88rem;
+      color: var(--text); display: flex; justify-content: space-between; align-items: center;
+    }
+    .nav-item:hover, .nav-item.active { background: var(--surface-2); color: var(--accent-2); }
+    .badge {
+      font-size: 0.68rem; padding: 2px 7px; border-radius: 999px; font-weight: 600;
+      background: rgba(56,189,248,.15); color: var(--accent-2);
+    }
+    .badge.ok { background: rgba(16,185,129,.18); color: #34d399; }
+    .badge.warn { background: rgba(245,158,11,.18); color: #fbbf24; }
+    .badge.danger { background: rgba(239,68,68,.18); color: #f87171; }
+    .main { padding: 24px 28px; overflow-y: auto; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; margin-bottom: 16px;
+    }
+    .kpi-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; }
+    .kpi-val { font-size: 1.75rem; font-weight: 700; margin-top: 4px; color: #fff; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; }
+    code { background: #0a1224; padding: 2px 6px; border-radius: 4px; color: var(--accent-2); font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <!-- AUTH VIEW -->
+  <div id="auth-view" class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand"><span class="brand-dot"></span><h1>CYBER INTEL AI</h1></div>
+      <p class="tagline">One Platform. Multiple Intelligence Sources. Smarter Investigations.</p>
+      <div class="tabs">
+        <button id="tab-login" class="tab-btn active" onclick="switchAuthTab('login')">Officer Sign In</button>
+        <button id="tab-reg" class="tab-btn" onclick="switchAuthTab('register')">Request Access</button>
+      </div>
+
+      <form id="login-form" onsubmit="handleLogin(event)">
+        <label>Official Email</label>
+        <input id="login-email" type="email" required placeholder="officer@agency.gov.in" />
+        <label>Password</label>
+        <input id="login-pass" type="password" required placeholder="••••••••••••" />
+        <button class="btn" style="width:100%;margin-top:16px" type="submit">Sign In</button>
+      </form>
+
+      <form id="reg-form" class="hidden" onsubmit="handleRegister(event)">
+        <label>Full Name</label>
+        <input id="reg-name" required placeholder="Inspector A. Sharma" />
+        <label>Official Email</label>
+        <input id="reg-email" type="email" required placeholder="inspector@police.gov.in" />
+        <label>Password (min 10 chars)</label>
+        <input id="reg-pass" type="password" required minlength="10" />
+        <label>Department / Unit</label>
+        <input id="reg-dept" required placeholder="State Cyber Crime Cell" />
+        <label>Designation / Rank</label>
+        <input id="reg-desig" required placeholder="Inspector" />
+        <label>Assigned Jurisdiction</label>
+        <input id="reg-juris" required placeholder="District HQ" />
+        <button class="btn" style="width:100%;margin-top:16px" type="submit">Submit Registration for Admin Approval</button>
+      </form>
+      <div id="auth-msg" class="alert hidden"></div>
+    </div>
+  </div>
+
+  <!-- DASHBOARD VIEW -->
+  <div id="app-view" class="layout hidden">
+    <aside class="sidebar">
+      <div class="brand" style="padding:6px 8px"><span class="brand-dot"></span><h1>CYBER INTEL AI</h1></div>
+      <div class="nav-section">Investigations</div>
+      <div class="nav-item active" onclick="showPanel('panel-home', this)">Dashboard</div>
+      <div class="nav-item" onclick="showPanel('panel-cases', this)">Investigation Cases</div>
+      <div class="nav-section">OSINT Modules (Phase 3)</div>
+      <div class="nav-item" style="opacity:.55">Phone / Email / User <span class="badge">P3</span></div>
+      <div class="nav-item" style="opacity:.55">Domain / IP / Threat <span class="badge">P3</span></div>
+      <div id="admin-nav" class="hidden">
+        <div class="nav-section">Admin Control Panel</div>
+        <div class="nav-item" onclick="showPanel('panel-admin-overview', this)">Overview & Approvals</div>
+        <div class="nav-item" onclick="showPanel('panel-officers', this)">Officer Directory</div>
+        <div class="nav-item" onclick="showPanel('panel-audit', this)">Tamper-Evident Audit</div>
+      </div>
+      <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--border)">
+        <div id="me-badge" style="font-size:0.78rem;color:var(--muted);margin-bottom:8px"></div>
+        <button class="btn btn-ghost btn-sm" style="width:100%" onclick="handleLogout()">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div>
+          <h2 id="page-title">Intelligence Workspace</h2>
+          <span style="font-size:0.82rem;color:var(--muted)">Authorised Law-Enforcement Access Only • All Actions Logged</span>
+        </div>
+        <div id="officer-id-pill"></div>
+      </div>
+
+      <!-- PENDING LOCK BANNER -->
+      <div id="pending-banner" class="card hidden" style="border-color:var(--warn)">
+        <h3 style="color:var(--warn);margin-bottom:6px">Account Pending Administrative Verification</h3>
+        <p style="font-size:0.9rem;color:var(--muted)">
+          Your registration is recorded. Intelligence modules and case creation remain locked until an authorised Administrator verifies your official credentials and issues your permanent Officer ID (<code>CIA-OFF-YYYY-NNNNNN</code>).
+        </p>
+      </div>
+
+      <!-- PANEL: HOME -->
+      <section id="panel-home">
+        <div class="card">
+          <h3 style="margin-bottom:10px">Officer Profile</h3>
+          <div id="profile-details" style="font-size:0.88rem;color:var(--muted)"></div>
+        </div>
+      </section>
+
+      <!-- PANEL: CASES -->
+      <section id="panel-cases" class="hidden">
+        <div class="card">
+          <h3 style="margin-bottom:12px">Open New Lawful Investigation</h3>
+          <form onsubmit="handleCreateCase(event)" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div><label>Case Reference (FIR / Diary No.)</label><input id="c-ref" required placeholder="FIR-2026-0142" /></div>
+            <div><label>Investigation Title</label><input id="c-title" required placeholder="Phishing Domain Inquiry" /></div>
+            <div>
+              <label>Identifier Type</label>
+              <select id="c-type">
+                <option value="phone">Phone Number</option>
+                <option value="email">Email Address</option>
+                <option value="username">Username</option>
+                <option value="domain">Website / Domain</option>
+                <option value="ip_address">Public IP Address</option>
+                <option value="social_url">Social Profile URL</option>
+              </select>
+            </div>
+            <div><label>Identifier Value</label><input id="c-val" required placeholder="example-phish.invalid" /></div>
+            <div style="grid-column:1/-1"><label>Lawful Investigation Purpose</label><textarea id="c-purpose" rows="2" required minlength="10" placeholder="Authorised OSINT verification pursuant to registered complaint..."></textarea></div>
+            <div><button class="btn" type="submit">Create Case</button></div>
+          </form>
+          <div id="case-msg" class="alert hidden"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">Active Investigations</h3>
+          <table><thead><tr><th>Case ID</th><th>Ref</th><th>Title</th><th>Identifier</th><th>Officer ID</th></tr></thead><tbody id="cases-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- PANEL: ADMIN OVERVIEW -->
+      <section id="panel-admin-overview" class="hidden">
+        <div class="grid-4" id="admin-kpis"></div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">Pending Officer Approval Queue</h3>
+          <table><thead><tr><th>Name</th><th>Email</th><th>Department</th><th>Provider</th><th>Action</th></tr></thead><tbody id="pending-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- PANEL: OFFICERS -->
+      <section id="panel-officers" class="hidden">
+        <div class="card">
+          <h3 style="margin-bottom:10px">Registered Officers</h3>
+          <table><thead><tr><th>Officer ID</th><th>Name</th><th>Role</th><th>Department</th><th>Status</th><th>Controls</th></tr></thead><tbody id="officers-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- PANEL: AUDIT -->
+      <section id="panel-audit" class="hidden">
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <h3>Cryptographic Audit Log Integrity (SHA-256 Chain)</h3>
+            <p id="audit-verify-out" style="font-size:0.85rem;color:var(--muted);margin-top:4px">Click verify to recompute the entire hash chain.</p>
+          </div>
+          <button class="btn btn-ok" onclick="verifyAuditChain()">Verify Integrity</button>
+        </div>
+        <div class="card">
+          <table><thead><tr><th>Seq</th><th>Timestamp</th><th>Officer ID</th><th>Action</th><th>Severity</th><th>Hash (prefix)</th></tr></thead><tbody id="audit-body"></tbody></table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const API = '/api/v1';
+    let token = localStorage.getItem('cia_token') || '';
+    let currentOfficer = null;
+
+    function switchAuthTab(tab) {
+      document.getElementById('tab-login').classList.toggle('active', tab === 'login');
+      document.getElementById('tab-reg').classList.toggle('active', tab === 'register');
+      document.getElementById('login-form').classList.toggle('hidden', tab !== 'login');
+      document.getElementById('reg-form').classList.toggle('hidden', tab !== 'register');
+    }
+
+    function showMsg(elId, text, ok) {
+      const el = document.getElementById(elId);
+      el.textContent = text;
+      el.className = 'alert ' + (ok ? 'ok' : 'err');
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+      const res = await fetch(API + path, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Request failed');
+      return data;
+    }
+
+    async function handleLogin(e) {
+      e.preventDefault();
+      try {
+        const res = await apiFetch('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: document.getElementById('login-email').value,
+            password: document.getElementById('login-pass').value,
+          }),
+        });
+        token = res.access_token;
+        localStorage.setItem('cia_token', token);
+        await loadSession();
+      } catch (err) { showMsg('auth-msg', err.message, false); }
+    }
+
+    async function handleRegister(e) {
+      e.preventDefault();
+      try {
+        await apiFetch('/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            full_name: document.getElementById('reg-name').value,
+            email: document.getElementById('reg-email').value,
+            password: document.getElementById('reg-pass').value,
+            department: document.getElementById('reg-dept').value,
+            designation: document.getElementById('reg-desig').value,
+            jurisdiction: document.getElementById('reg-juris').value,
+          }),
+        });
+        showMsg('auth-msg', 'Registration submitted! Awaiting Admin verification & Officer ID issuance.', true);
+        switchAuthTab('login');
+      } catch (err) { showMsg('auth-msg', err.message, false); }
+    }
+
+    async function handleLogout() {
+      try { await apiFetch('/auth/logout', { method: 'POST' }); } catch {}
+      token = '';
+      localStorage.removeItem('cia_token');
+      location.reload();
+    }
+
+    async function loadSession() {
+      if (!token) return;
+      try {
+        currentOfficer = await apiFetch('/auth/me');
+        document.getElementById('auth-view').classList.add('hidden');
+        document.getElementById('app-view').classList.remove('hidden');
+        document.getElementById('me-badge').innerHTML = `${currentOfficer.full_name}<br><code>${currentOfficer.role}</code>`;
+        document.getElementById('officer-id-pill').innerHTML = currentOfficer.officer_id
+          ? `<span class="badge ok">${currentOfficer.officer_id}</span>`
+          : `<span class="badge warn">PENDING APPROVAL</span>`;
+        document.getElementById('pending-banner').classList.toggle('hidden', currentOfficer.account_status === 'approved');
+        document.getElementById('profile-details').innerHTML = `
+          <p><strong>Name:</strong> ${currentOfficer.full_name} &nbsp;|&nbsp; <strong>Officer ID:</strong> <code>${currentOfficer.officer_id || 'Not yet assigned'}</code></p>
+          <p><strong>Department:</strong> ${currentOfficer.department} &nbsp;|&nbsp; <strong>Jurisdiction:</strong> ${currentOfficer.jurisdiction}</p>
+          <p><strong>Status:</strong> ${currentOfficer.account_status.toUpperCase()} &nbsp;|&nbsp; <strong>Permissions:</strong> ${currentOfficer.permissions.join(', ') || 'None (Pending Approval)'}</p>
+        `;
+        const isAdmin = currentOfficer.permissions.includes('admin:overview');
+        document.getElementById('admin-nav').classList.toggle('hidden', !isAdmin);
+      } catch {
+        token = '';
+        localStorage.removeItem('cia_token');
+      }
+    }
+
+    function showPanel(id, navEl) {
+      document.querySelectorAll('main section').forEach(s => s.classList.add('hidden'));
+      document.getElementById(id).classList.remove('hidden');
+      document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+      if (navEl) navEl.classList.add('active');
+      if (id === 'panel-cases') loadCases();
+      if (id === 'panel-admin-overview') loadAdminOverview();
+      if (id === 'panel-officers') loadOfficers();
+      if (id === 'panel-audit') loadAuditLogs();
+    }
+
+    async function handleCreateCase(e) {
+      e.preventDefault();
+      try {
+        const created = await apiFetch('/investigations', {
+          method: 'POST',
+          body: JSON.stringify({
+            case_reference: document.getElementById('c-ref').value,
+            title: document.getElementById('c-title').value,
+            identifier_type: document.getElementById('c-type').value,
+            identifier_value: document.getElementById('c-val').value,
+            lawful_purpose: document.getElementById('c-purpose').value,
+          }),
+        });
+        showMsg('case-msg', `Case ${created.case_id} created and audit-logged.`, true);
+        loadCases();
+      } catch (err) { showMsg('case-msg', err.message, false); }
+    }
+
+    async function loadCases() {
+      try {
+        const list = await apiFetch('/investigations');
+        document.getElementById('cases-body').innerHTML = list.map(c =>
+          `<tr><td><code>${c.case_id}</code></td><td>${c.case_reference}</td><td>${c.title}</td><td>${c.identifier_type}: ${c.identifier_value}</td><td><code>${c.owner_officer_id}</code></td></tr>`
+        ).join('') || '<tr><td colspan="5" style="color:var(--muted)">No cases yet.</td></tr>';
+      } catch (err) {
+        document.getElementById('cases-body').innerHTML = `<tr><td colspan="5" style="color:var(--warn)">${err.message}</td></tr>`;
+      }
+    }
+
+    async function loadAdminOverview() {
+      const ov = await apiFetch('/admin/overview');
+      document.getElementById('admin-kpis').innerHTML = [
+        ['Total Officers', ov.total_officers],
+        ['Approved', ov.approved_officers],
+        ['Pending Approvals', ov.pending_approvals],
+        ['Security Alerts', ov.security_alerts],
+      ].map(([l, v]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div></div>`).join('');
+
+      const pending = await apiFetch('/admin/officers?account_status=pending');
+      document.getElementById('pending-body').innerHTML = pending.map(o => `
+        <tr>
+          <td>${o.full_name}</td><td>${o.email}</td><td>${o.department}</td><td>${o.auth_provider}</td>
+          <td>
+            <button class="btn btn-ok btn-sm" onclick="approveOfficer('${o.id}')">Approve & Issue ID</button>
+            <button class="btn btn-danger btn-sm" onclick="rejectOfficer('${o.id}')">Reject</button>
+          </td>
+        </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No pending requests.</td></tr>';
+    }
+
+    async function approveOfficer(id) {
+      const note = prompt('Enter offline verification reference (e.g. Badge/Memo #):', 'Verified official credentials');
+      if (!note) return;
+      await apiFetch(`/admin/officers/${id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ role: 'investigating_officer', verification_note: note }),
+      });
+      loadAdminOverview();
+    }
+
+    async function rejectOfficer(id) {
+      const reason = prompt('Enter rejection reason:');
+      if (!reason) return;
+      await apiFetch(`/admin/officers/${id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      loadAdminOverview();
+    }
+
+    async function loadOfficers() {
+      const list = await apiFetch('/admin/officers');
+      document.getElementById('officers-body').innerHTML = list.map(o => `
+        <tr>
+          <td><code>${o.officer_id || '—'}</code></td><td>${o.full_name}</td><td>${o.role}</td><td>${o.department}</td>
+          <td><span class="badge ${o.account_status === 'approved' ? 'ok' : o.account_status === 'suspended' ? 'danger' : 'warn'}">${o.account_status}</span></td>
+          <td>
+            ${o.account_status === 'approved' ? `<button class="btn btn-danger btn-sm" onclick="suspendOfficer('${o.id}')">Suspend</button>` : ''}
+          </td>
+        </tr>`).join('');
+    }
+
+    async function suspendOfficer(id) {
+      const reason = prompt('Enter suspension reason:');
+      if (!reason) return;
+      await apiFetch(`/admin/officers/${id}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) });
+      loadOfficers();
+    }
+
+    async function loadAuditLogs() {
+      const logs = await apiFetch('/admin/audit-logs?limit=40');
+      document.getElementById('audit-body').innerHTML = logs.map(l => `
+        <tr>
+          <td>${l.seq}</td><td>${l.timestamp}</td><td><code>${l.actor_officer_id || '—'}</code></td>
+          <td>${l.action}</td><td><span class="badge ${l.severity === 'security_alert' ? 'danger' : l.severity === 'warning' ? 'warn' : ''}">${l.severity}</span></td>
+          <td><code>${l.entry_hash.slice(0, 14)}…</code></td>
+        </tr>`).join('');
+    }
+
+    async function verifyAuditChain() {
+      const r = await apiFetch('/admin/audit-logs/verify');
+      document.getElementById('audit-verify-out').innerHTML = r.valid
+        ? `<span style="color:var(--ok)">✓ Verified intact across ${r.total_entries} audit entries.</span>`
+        : `<span style="color:var(--danger)">✗ Tampering detected at seq ${r.broken_at_seq}: ${r.detail}</span>`;
+    }
+
+    loadSession();
+  </script>
+</body>
+</html>
