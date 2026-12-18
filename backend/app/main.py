@@ -16,7 +16,7 @@ from app.audit import record_audit_event
 from app.config import Settings, get_settings
 from app.database import Database
 from app.osint.engine import OSINTOrchestrator
-from app.routers import admin, auth, investigations, osint, system_test
+from app.routers import admin, auth, investigations, org_governance, osint, system_test
 from app.security import GoogleVerifierFn, verify_google_id_token
 
 
@@ -91,6 +91,7 @@ def create_app(
     app.include_router(admin.router, prefix=cfg.api_prefix)
     app.include_router(investigations.router, prefix=cfg.api_prefix)
     app.include_router(osint.router, prefix=cfg.api_prefix)
+    app.include_router(org_governance.router, prefix=cfg.api_prefix)
     app.include_router(system_test.router, prefix=cfg.api_prefix)
 
     @app.get(f"{cfg.api_prefix}/health", tags=["System"])

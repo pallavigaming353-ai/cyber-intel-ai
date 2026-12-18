@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, field_validator
 
 class Role(str, Enum):
     SUPER_ADMIN = "super_admin"
+    HQ_ADMIN = "hq_admin"
+    CELL_ADMIN = "cell_admin"
     ADMIN = "admin"
     SENIOR_OFFICER = "senior_officer"
     INVESTIGATING_OFFICER = "investigating_officer"
@@ -42,8 +44,44 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:security:read",
         "admin:exports:read",
         "admin:system_test",
+        "hq:manage_cells",
+        "hq:manage_users",
+        "hq:inspection:request",
+        "hq:inspection:view_approved",
         "investigations:read_all",
         "investigations:create",
+        "osint:run",
+        "evidence:manage",
+        "reports:export",
+    ],
+    # HQ Admin: independent HQ administration + controlled inspection request workflow.
+    # Deliberately EXCLUDES unrestricted access to Cyber Cell operational searches.
+    Role.HQ_ADMIN: [
+        "admin:overview",
+        "admin:officers:read",
+        "admin:officers:approve",
+        "admin:officers:manage_roles",
+        "admin:officers:suspend",
+        "admin:sessions:revoke",
+        "admin:audit:read",
+        "admin:audit:verify",
+        "admin:security:read",
+        "admin:exports:read",
+        "hq:manage_cells",
+        "hq:manage_users",
+        "hq:inspection:request",
+        "hq:inspection:view_approved",
+        "osint:run",
+    ],
+    # Cyber Cell Admin (Cell Incharge): manages own cell's officers, operational activity,
+    # and approves/rejects/revokes incoming HQ inspection requests for their own cell only.
+    Role.CELL_ADMIN: [
+        "cell:manage_officers",
+        "cell:searches:read_own_cell",
+        "cell:inspection:decide",
+        "cell:access_history:read",
+        "investigations:create",
+        "investigations:read_own",
         "osint:run",
         "evidence:manage",
         "reports:export",
@@ -145,6 +183,7 @@ class OfficerProfile(BaseModel):
     department: str
     designation: str
     jurisdiction: str
+    cyber_cell_id: Optional[str] = None
     permissions: list[str]
     account_status: AccountStatus
     approval_status: ApprovalStatus
@@ -172,6 +211,7 @@ class ApproveOfficerRequest(BaseModel):
     department: Optional[str] = Field(default=None, max_length=120)
     designation: Optional[str] = Field(default=None, max_length=120)
     jurisdiction: Optional[str] = Field(default=None, max_length=120)
+    cyber_cell_id: Optional[str] = Field(default=None, max_length=64)
     custom_permissions: Optional[list[str]] = None
     verification_note: str = Field(
         ...,
@@ -189,6 +229,7 @@ class UpdateRoleRequest(BaseModel):
     role: Role
     department: Optional[str] = Field(default=None, max_length=120)
     jurisdiction: Optional[str] = Field(default=None, max_length=120)
+    cyber_cell_id: Optional[str] = Field(default=None, max_length=64)
     permissions: Optional[list[str]] = None
     reason: str = Field(..., min_length=3, max_length=500)
 
@@ -312,3 +353,63 @@ class AuditVerifyResponse(BaseModel):
     broken_at_seq: Optional[int] = None
     detail: str
     details: Optional[dict[str, Any]] = None
+
+
+# ---------------------------------------------------------------------------
+# Case-Free Officer OSINT Search & HQ / Cyber Cell Governance Schemas
+# ---------------------------------------------------------------------------
+
+class DirectOSINTSearchRequest(BaseModel):
+    module: OSINTModuleName
+    identifier_value: str = Field(..., min_length=2, max_length=300)
+    case_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class CreateCyberCellRequest(BaseModel):
+    cell_id: str = Field(..., min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    cell_name: str = Field(..., min_length=3, max_length=140)
+    jurisdiction: str = Field(..., min_length=2, max_length=140)
+    incharge_user_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class AssignOfficerCellRequest(BaseModel):
+    cyber_cell_id: str = Field(..., min_length=3, max_length=40)
+    make_cell_admin: bool = False
+    reason: str = Field(default="Organisational cell assignment", min_length=3, max_length=300)
+
+
+class InspectionPurposeCategory(str, Enum):
+    PERFORMANCE_MONITORING = "performance_monitoring"
+    WORK_VERIFICATION = "work_verification"
+    ADMINISTRATIVE_INSPECTION = "administrative_inspection"
+    COMPLIANCE_REVIEW = "compliance_review"
+    INTERNAL_AUDIT = "internal_audit"
+    AUTHORISED_INVESTIGATION = "authorised_investigation"
+
+
+class InspectionScopeType(str, Enum):
+    OFFICER_HISTORY = "officer_history"
+    SEARCH_IDS = "search_ids"
+    DATE_RANGE = "date_range"
+    FINDINGS = "findings"
+
+
+class CreateInspectionRequest(BaseModel):
+    target_cell_id: str = Field(..., min_length=3, max_length=40)
+    purpose_category: InspectionPurposeCategory
+    reason: str = Field(..., min_length=10, max_length=1000)
+    scope_type: InspectionScopeType
+    officer_ids: list[str] = Field(default_factory=list)
+    search_ids: list[str] = Field(default_factory=list)
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    requested_duration_hours: int = Field(..., ge=1, le=168)
+
+
+class InspectionDecisionRequest(BaseModel):
+    decision_note: str = Field(..., min_length=5, max_length=500)
+    approved_duration_hours: Optional[int] = Field(default=None, ge=1, le=168)
+
+
+class RevokeInspectionRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)

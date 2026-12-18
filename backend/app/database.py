@@ -118,8 +118,9 @@ CREATE TABLE IF NOT EXISTS officers (
     auth_provider TEXT NOT NULL DEFAULT 'local' CHECK (auth_provider IN ('local', 'google', 'supabase')),
     external_auth_sub TEXT UNIQUE,
     role TEXT NOT NULL DEFAULT 'investigating_officer' CHECK (
-        role IN ('super_admin', 'admin', 'senior_officer', 'investigating_officer', 'auditor')
+        role IN ('super_admin', 'hq_admin', 'cell_admin', 'admin', 'senior_officer', 'investigating_officer', 'auditor')
     ),
+    cyber_cell_id TEXT,
     department TEXT NOT NULL DEFAULT 'Unassigned',
     designation TEXT NOT NULL DEFAULT 'Officer',
     jurisdiction TEXT NOT NULL DEFAULT 'Unassigned',
@@ -274,6 +275,105 @@ CREATE TABLE IF NOT EXISTS export_logs (
 
 CREATE INDEX IF NOT EXISTS idx_export_logs_case ON export_logs(case_id);
 CREATE INDEX IF NOT EXISTS idx_export_logs_officer ON export_logs(officer_user_id);
+
+CREATE TABLE IF NOT EXISTS cyber_cells (
+    cell_id TEXT PRIMARY KEY,
+    cell_name TEXT NOT NULL UNIQUE,
+    jurisdiction TEXT NOT NULL,
+    incharge_user_id TEXT REFERENCES officers(id),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+    created_by TEXT REFERENCES officers(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cyber_cells_incharge ON cyber_cells(incharge_user_id);
+CREATE INDEX IF NOT EXISTS idx_officers_cyber_cell ON officers(cyber_cell_id);
+
+CREATE TABLE IF NOT EXISTS osint_search_id_counters (
+    year INTEGER PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS osint_searches (
+    search_id TEXT PRIMARY KEY,
+    officer_user_id TEXT NOT NULL REFERENCES officers(id),
+    officer_id TEXT NOT NULL,
+    cyber_cell_id TEXT REFERENCES cyber_cells(cell_id),
+    case_id TEXT REFERENCES investigations(case_id) ON DELETE SET NULL,
+    module TEXT NOT NULL,
+    masked_target TEXT NOT NULL,
+    target_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'partial', 'failed')),
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+    findings_count INTEGER NOT NULL DEFAULT 0,
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_osint_searches_cell ON osint_searches(cyber_cell_id);
+CREATE INDEX IF NOT EXISTS idx_osint_searches_officer ON osint_searches(officer_user_id);
+CREATE INDEX IF NOT EXISTS idx_osint_searches_officer_id ON osint_searches(officer_id);
+CREATE INDEX IF NOT EXISTS idx_osint_searches_created ON osint_searches(created_at);
+
+CREATE TABLE IF NOT EXISTS hq_inspection_requests (
+    request_id TEXT PRIMARY KEY,
+    hq_requester_user_id TEXT NOT NULL REFERENCES officers(id),
+    hq_requester_officer_id TEXT NOT NULL,
+    target_cell_id TEXT NOT NULL REFERENCES cyber_cells(cell_id),
+    purpose_category TEXT NOT NULL CHECK (
+        purpose_category IN (
+            'performance_monitoring',
+            'work_verification',
+            'administrative_inspection',
+            'compliance_review',
+            'internal_audit',
+            'authorised_investigation'
+        )
+    ),
+    reason TEXT NOT NULL,
+    scope_type TEXT NOT NULL CHECK (
+        scope_type IN ('officer_history', 'search_ids', 'date_range', 'findings')
+    ),
+    scope_json TEXT NOT NULL DEFAULT '{}',
+    requested_duration_hours INTEGER NOT NULL CHECK (requested_duration_hours >= 1 AND requested_duration_hours <= 168),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        status IN ('pending', 'approved', 'rejected', 'revoked', 'expired')
+    ),
+    decided_by_user_id TEXT REFERENCES officers(id),
+    decided_by_officer_id TEXT,
+    decision_note TEXT,
+    decided_at TEXT,
+    access_starts_at TEXT,
+    access_expires_at TEXT,
+    revoked_by_user_id TEXT REFERENCES officers(id),
+    revoked_at TEXT,
+    revoke_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hq_insp_target_cell ON hq_inspection_requests(target_cell_id);
+CREATE INDEX IF NOT EXISTS idx_hq_insp_requester ON hq_inspection_requests(hq_requester_user_id);
+CREATE INDEX IF NOT EXISTS idx_hq_insp_status ON hq_inspection_requests(status);
+
+CREATE TABLE IF NOT EXISTS hq_inspection_access_logs (
+    access_log_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL REFERENCES hq_inspection_requests(request_id) ON DELETE CASCADE,
+    hq_user_id TEXT NOT NULL REFERENCES officers(id),
+    hq_officer_id TEXT NOT NULL,
+    target_cell_id TEXT NOT NULL REFERENCES cyber_cells(cell_id),
+    action TEXT NOT NULL CHECK (action IN ('records_viewed', 'records_exported')),
+    search_ids_json TEXT NOT NULL DEFAULT '[]',
+    records_count INTEGER NOT NULL DEFAULT 0,
+    sha256_hash TEXT,
+    ip_address TEXT,
+    accessed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hq_insp_access_req ON hq_inspection_access_logs(request_id);
+CREATE INDEX IF NOT EXISTS idx_hq_insp_access_cell ON hq_inspection_access_logs(target_cell_id);
 """
 
 
@@ -405,6 +505,8 @@ class Database:
                 conn.execute(
                     "ALTER TABLE officers ADD COLUMN must_rotate_password INTEGER NOT NULL DEFAULT 0"
                 )
+            if "cyber_cell_id" not in cols:
+                conn.execute("ALTER TABLE officers ADD COLUMN cyber_cell_id TEXT")
 
     def ping(self) -> dict[str, Any]:
         """Verify live database connectivity and return latency & dialect (no credentials)."""
@@ -452,6 +554,19 @@ class Database:
         ).fetchone()
         seq = int(row["last_seq"])
         return f"CIA-CASE-{year}-{seq:06d}"
+
+    def generate_next_search_id(self, conn: Any) -> str:
+        year = datetime.now(timezone.utc).year
+        conn.execute(
+            "INSERT INTO osint_search_id_counters (year, last_seq) VALUES (?, 1) "
+            "ON CONFLICT(year) DO UPDATE SET last_seq = osint_search_id_counters.last_seq + 1",
+            (year,),
+        )
+        row = conn.execute(
+            "SELECT last_seq FROM osint_search_id_counters WHERE year = ?", (year,)
+        ).fetchone()
+        seq = int(row["last_seq"])
+        return f"CIA-OSINT-{year}-{seq:06d}"
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
         """Create initial Super Admin on first empty DB init with mandatory password rotation.

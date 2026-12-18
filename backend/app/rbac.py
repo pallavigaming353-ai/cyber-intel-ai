@@ -39,6 +39,7 @@ def row_to_officer_profile(row: Any) -> OfficerProfile:
         department=row["department"],
         designation=row["designation"],
         jurisdiction=row["jurisdiction"],
+        cyber_cell_id=_row_val(row, "cyber_cell_id"),
         permissions=json.loads(row["permissions_json"] or "[]"),
         account_status=AccountStatus(row["account_status"]),
         approval_status=ApprovalStatus(row["approval_status"]),

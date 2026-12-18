@@ -99,6 +99,15 @@
       <div class="nav-item active" onclick="showPanel('panel-home', this)">Dashboard</div>
       <div class="nav-item" onclick="showPanel('panel-cases', this)">Investigation Cases</div>
       <div class="nav-item" onclick="showPanel('panel-osint', this)">Live OSINT Engine <span class="badge ok">LIVE</span></div>
+      <div id="hq-nav" class="hidden">
+        <div class="nav-section">HQ Administration</div>
+        <div class="nav-item" onclick="showPanel('panel-hq-cells', this)">Cyber Cell Directory</div>
+        <div class="nav-item" onclick="showPanel('panel-hq-inspections', this)">HQ Inspection Access</div>
+      </div>
+      <div id="cell-nav" class="hidden">
+        <div class="nav-section">Cyber Cell Admin</div>
+        <div class="nav-item" onclick="showPanel('panel-cell-admin', this)">Cell Dashboard & Requests</div>
+      </div>
       <div id="admin-nav" class="hidden">
         <div class="nav-section">Admin Control Panel</div>
         <div class="nav-item" onclick="showPanel('panel-admin-overview', this)">Overview & Approvals</div>
@@ -202,7 +211,7 @@
             </div>
           </div>
           <form onsubmit="handleRunOsint(event)" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
-            <div><label>Case ID</label><select id="osint-case-id" required></select></div>
+            <div><label>Case ID (Optional — Blank for Direct Search)</label><select id="osint-case-id"></select></div>
             <div>
               <label>OSINT Module</label>
               <select id="osint-module">
@@ -228,6 +237,88 @@
         <div class="card">
           <h3 style="margin-bottom:10px">Source-Backed Findings</h3>
           <div id="osint-results" style="font-size:0.85rem;color:var(--muted)">Select a case and run an OSINT module to inspect real provider responses.</div>
+        </div>
+      </section>
+
+      <!-- HQ ADMIN: CYBER CELL DIRECTORY -->
+      <section id="panel-hq-cells" class="hidden">
+        <div class="card">
+          <h3 style="margin-bottom:10px">Register New Cyber Cell (HQ Administration)</h3>
+          <form onsubmit="handleCreateCell(event)" style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;align-items:end">
+            <div><label>Cell ID</label><input id="hq-cell-id" required placeholder="CELL-DEL-01" /></div>
+            <div><label>Cell Name</label><input id="hq-cell-name" required placeholder="Delhi Cyber Cell" /></div>
+            <div><label>Jurisdiction</label><input id="hq-cell-juris" required placeholder="NCT Delhi" /></div>
+            <button class="btn" type="submit">Create Cell</button>
+          </form>
+          <div id="hq-cell-msg" class="alert hidden"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">Cyber Cell Directory</h3>
+          <table><thead><tr><th>Cell ID</th><th>Cell Name</th><th>Jurisdiction</th><th>Officers</th><th>Status</th></tr></thead><tbody id="hq-cells-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- HQ ADMIN: CONTROLLED INSPECTION ACCESS -->
+      <section id="panel-hq-inspections" class="hidden">
+        <div class="card">
+          <h3 style="margin-bottom:10px">Request Cyber Cell Inspection Access</h3>
+          <form onsubmit="handleCreateInspectionReq(event)" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+            <div><label>Target Cyber Cell</label><select id="insp-cell-id" required></select></div>
+            <div>
+              <label>Inspection Purpose</label>
+              <select id="insp-purpose">
+                <option value="performance_monitoring">Performance Monitoring</option>
+                <option value="work_verification">Work Verification</option>
+                <option value="administrative_inspection">Administrative Inspection</option>
+                <option value="compliance_review">Compliance Review</option>
+                <option value="internal_audit">Internal Audit</option>
+                <option value="authorised_investigation">Authorised Investigation</option>
+              </select>
+            </div>
+            <div>
+              <label>Requested Data Scope</label>
+              <select id="insp-scope-type">
+                <option value="officer_history">Officer Search History</option>
+                <option value="search_ids">Selected Search IDs</option>
+                <option value="date_range">Date Range</option>
+                <option value="findings">Relevant Findings</option>
+              </select>
+            </div>
+            <div><label>Scope Filter (Search IDs or Officer IDs, comma-separated)</label><input id="insp-scope-vals" placeholder="CIA-OSINT-2026-000001" /></div>
+            <div><label>Requested Duration (Hours, 1–168)</label><input id="insp-hours" type="number" min="1" max="168" value="24" required /></div>
+            <div><label>Reason for Inspection</label><input id="insp-reason" required minlength="10" placeholder="Routine quarterly compliance verification" /></div>
+            <div style="grid-column:1/-1"><button class="btn" type="submit">Submit Inspection Request to Cell Admin</button></div>
+          </form>
+          <div id="hq-insp-msg" class="alert hidden"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">HQ Access Request History & Approved Inspection Access</h3>
+          <table><thead><tr><th>Request ID</th><th>Target Cell</th><th>Purpose</th><th>Scope</th><th>Status</th><th>Expires At</th><th>Actions</th></tr></thead><tbody id="hq-insp-body"></tbody></table>
+        </div>
+        <div id="hq-insp-records-card" class="card hidden">
+          <h3 id="hq-insp-records-title" style="margin-bottom:8px">Approved Scoped Inspection Records</h3>
+          <div id="hq-insp-records-body" style="font-size:0.83rem;color:var(--muted)"></div>
+        </div>
+      </section>
+
+      <!-- CYBER CELL ADMIN DASHBOARD -->
+      <section id="panel-cell-admin" class="hidden">
+        <div class="grid-4" id="cell-kpis"></div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">Incoming HQ Inspection Requests (Your Cell Only)</h3>
+          <table><thead><tr><th>Request ID</th><th>HQ Officer</th><th>Purpose & Reason</th><th>Scope</th><th>Duration</th><th>Status</th><th>Decision</th></tr></thead><tbody id="cell-insp-body"></tbody></table>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">Cell OSINT Search History</h3>
+          <table><thead><tr><th>Search ID</th><th>Officer ID</th><th>Module</th><th>Masked Target</th><th>Status</th><th>Timestamp</th></tr></thead><tbody id="cell-searches-body"></tbody></table>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">Cell Authorised Officers</h3>
+          <table><thead><tr><th>Officer ID</th><th>Name</th><th>Role</th><th>Designation</th><th>Status</th></tr></thead><tbody id="cell-officers-body"></tbody></table>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:10px">HQ Inspection Access History (Views & Exports)</h3>
+          <table><thead><tr><th>Log ID</th><th>Request ID</th><th>HQ Officer</th><th>Action</th><th>Records</th><th>Timestamp</th></tr></thead><tbody id="cell-access-body"></tbody></table>
         </div>
       </section>
 
@@ -420,7 +511,9 @@
         document.getElementById('rotate-banner').classList.toggle('hidden', !currentOfficer.must_rotate_password);
         document.getElementById('profile-details').innerHTML = `
           <p><strong>Name:</strong> ${currentOfficer.full_name} &nbsp;|&nbsp; <strong>Officer ID:</strong> <code>${currentOfficer.officer_id || 'Pending'}</code></p>
-          <p><strong>Department:</strong> ${currentOfficer.department} &nbsp;|&nbsp; <strong>Jurisdiction:</strong> ${currentOfficer.jurisdiction}</p>`;
+          <p><strong>Department:</strong> ${currentOfficer.department} &nbsp;|&nbsp; <strong>Jurisdiction:</strong> ${currentOfficer.jurisdiction} &nbsp;|&nbsp; <strong>Cyber Cell:</strong> <code>${currentOfficer.cyber_cell_id || 'HQ / Unassigned'}</code></p>`;
+        document.getElementById('hq-nav').classList.toggle('hidden', !(currentOfficer.permissions.includes('hq:manage_cells') || currentOfficer.permissions.includes('hq:inspection:request')));
+        document.getElementById('cell-nav').classList.toggle('hidden', !(currentOfficer.permissions.includes('cell:searches:read_own_cell') || currentOfficer.permissions.includes('cell:inspection:decide')));
         document.getElementById('admin-nav').classList.toggle('hidden', !currentOfficer.permissions.includes('admin:overview'));
         if (currentOfficer.account_status === 'approved') loadModulesCatalog();
         renderSystemTestSkeleton();
@@ -442,6 +535,9 @@
       document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
       if (navEl) navEl.classList.add('active');
       if (id === 'panel-cases' || id === 'panel-osint') loadCases();
+      if (id === 'panel-hq-cells') loadHqCells();
+      if (id === 'panel-hq-inspections') { loadHqCells(); loadHqInspections(); }
+      if (id === 'panel-cell-admin') loadCellDashboard();
       if (id === 'panel-admin-overview') loadAdminOverview();
       if (id === 'panel-officers') loadOfficers();
       if (id === 'panel-monitoring') loadMonitoring();
@@ -520,7 +616,7 @@
             <button class="btn btn-ok btn-sm" onclick="exportCasePdf('${c.case_id}')">Export PDF</button>
           </td></tr>`
         ).join('') || '<tr><td colspan="5" style="color:var(--muted)">No cases yet.</td></tr>';
-        document.getElementById('osint-case-id').innerHTML = list.map(c =>
+        document.getElementById('osint-case-id').innerHTML = '<option value="">— Direct Search (No Case ID Required) —</option>' + list.map(c =>
           `<option value="${c.case_id}">${c.case_id} — ${c.title} (${c.identifier_value})</option>`
         ).join('');
       } catch (err) {
@@ -543,6 +639,27 @@
       const mod = document.getElementById('osint-module').value;
       const target = document.getElementById('osint-target').value.trim();
       try {
+        if (!caseId) {
+          if (!target) { showMsg('osint-msg', 'Enter a target identifier for a direct OSINT search.', false); return; }
+          const dres = await apiFetch('/osint/search', { method: 'POST', body: JSON.stringify({ module: mod, identifier_value: target }) });
+          showMsg('osint-msg', `Search ${dres.search_id} (${dres.status}) — Officer: ${dres.officer_id} | Cell: ${dres.cyber_cell_id || 'HQ'} | Target: ${dres.masked_target}`, true);
+          document.getElementById('osint-results').innerHTML = dres.findings.map(f => `
+            <div class="finding-card">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                <strong>${f.source_name} <span style="color:var(--muted)">(${f.category})</span></strong>
+                <div class="row-actions">
+                  <span class="badge">${(f.evidence_classification || 'indicator').toUpperCase()}</span>
+                  <span class="badge ${f.data_status === 'found' ? 'ok' : f.data_status === 'unavailable' ? 'danger' : 'warn'}">${f.data_status.toUpperCase()}</span>
+                </div>
+              </div>
+              <p style="margin-bottom:6px">${f.summary}</p>
+              <pre>${JSON.stringify(f.data, null, 2)}</pre>
+              <div style="font-size:0.74rem;color:var(--muted);margin-top:6px">
+                Search ID: <code>${dres.search_id}</code> &nbsp;|&nbsp; SHA-256: <code>${(f.evidence_sha256 || '').slice(0, 14)}…</code> &nbsp;|&nbsp; Source: <a href="${f.source_url}" target="_blank" rel="noopener">${f.source_url}</a>
+              </div>
+            </div>`).join('');
+          return;
+        }
         const body = { modules: [mod] };
         if (target) body.identifier_value = target;
         const res = await apiFetch(`/investigations/${caseId}/osint/run`, { method: 'POST', body: JSON.stringify(body) });
@@ -727,6 +844,118 @@
         ? `<span style="color:var(--ok)">✓ Verified intact across ${r.total_entries} audit entries.</span>`
         : `<span style="color:var(--danger)">✗ Tampering detected at seq ${r.broken_at_seq}: ${r.detail}</span>`;
     }
+
+    async function loadHqCells() {
+      try {
+        const list = await apiFetch('/hq/cells');
+        const tbody = document.getElementById('hq-cells-body');
+        if (tbody) {
+          tbody.innerHTML = list.map(c => `<tr><td><code>${c.cell_id}</code></td><td>${c.cell_name}</td><td>${c.jurisdiction}</td><td>${c.officer_count}</td><td><span class="badge ok">${c.status}</span></td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No Cyber Cells registered yet.</td></tr>';
+        }
+        const sel = document.getElementById('insp-cell-id');
+        if (sel) {
+          sel.innerHTML = list.map(c => `<option value="${c.cell_id}">${c.cell_id} — ${c.cell_name}</option>`).join('');
+        }
+      } catch (err) { console.warn(err); }
+    }
+    async function handleCreateCell(e) {
+      e.preventDefault();
+      try {
+        const c = await apiFetch('/hq/cells', {
+          method: 'POST',
+          body: JSON.stringify({
+            cell_id: document.getElementById('hq-cell-id').value,
+            cell_name: document.getElementById('hq-cell-name').value,
+            jurisdiction: document.getElementById('hq-cell-juris').value,
+          }),
+        });
+        showMsg('hq-cell-msg', `Cyber Cell ${c.cell_id} (${c.cell_name}) created.`, true);
+        loadHqCells();
+      } catch (err) { showMsg('hq-cell-msg', err.message, false); }
+    }
+    async function handleCreateInspectionReq(e) {
+      e.preventDefault();
+      const scopeType = document.getElementById('insp-scope-type').value;
+      const rawVals = document.getElementById('insp-scope-vals').value.split(',').map(s => s.trim()).filter(Boolean);
+      const body = {
+        target_cell_id: document.getElementById('insp-cell-id').value,
+        purpose_category: document.getElementById('insp-purpose').value,
+        reason: document.getElementById('insp-reason').value,
+        scope_type: scopeType,
+        requested_duration_hours: parseInt(document.getElementById('insp-hours').value, 10) || 24,
+        officer_ids: scopeType === 'officer_history' ? rawVals : [],
+        search_ids: (scopeType === 'search_ids' || scopeType === 'findings') ? rawVals : [],
+      };
+      try {
+        const r = await apiFetch('/hq/inspection-requests', { method: 'POST', body: JSON.stringify(body) });
+        showMsg('hq-insp-msg', `Inspection Request ${r.request_id} sent to ${r.target_cell_id} Cell Admin.`, true);
+        loadHqInspections();
+      } catch (err) { showMsg('hq-insp-msg', err.message, false); }
+    }
+    async function loadHqInspections() {
+      const list = await apiFetch('/hq/inspection-requests');
+      document.getElementById('hq-insp-body').innerHTML = list.map(r => `
+        <tr><td><code>${r.request_id}</code></td><td><code>${r.target_cell_id}</code></td><td>${r.purpose_category}</td><td>${r.scope_type}</td>
+        <td><span class="badge ${r.status === 'approved' ? 'ok' : (r.status === 'rejected' || r.status === 'revoked') ? 'danger' : 'warn'}">${r.status.toUpperCase()}</span></td>
+        <td>${r.access_expires_at || '—'}</td>
+        <td class="row-actions">${r.status === 'approved' ? `<button class="btn btn-ok btn-sm" onclick="viewApprovedRecords('${r.request_id}')">View Records</button><button class="btn btn-ghost btn-sm" onclick="exportApprovedRecords('${r.request_id}')">Export</button>` : '—'}</td></tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">No inspection requests submitted yet.</td></tr>';
+    }
+    async function viewApprovedRecords(reqId) {
+      try {
+        const res = await apiFetch(`/hq/inspection-requests/${reqId}/records`);
+        document.getElementById('hq-insp-records-card').classList.remove('hidden');
+        document.getElementById('hq-insp-records-title').textContent = `Approved Inspection Records — ${reqId} (${res.records_count} record(s))`;
+        document.getElementById('hq-insp-records-body').innerHTML = res.records.map(rec =>
+          `<p>• <code>${rec.search_id}</code> | Officer <code>${rec.officer_id}</code> | <strong>${rec.module}</strong> | Target: <code>${rec.masked_target}</code> | ${rec.status} (${rec.created_at})</p>`
+        ).join('') || '<p>No records matched the approved scope.</p>';
+      } catch (err) { alert(err.message); }
+    }
+    async function exportApprovedRecords(reqId) {
+      try {
+        const res = await apiFetch(`/hq/inspection-requests/${reqId}/export`, { method: 'POST' });
+        alert(`Approved inspection export ${res.access_log_id} logged.\nSHA-256: ${res.sha256_hash}`);
+      } catch (err) { alert(err.message); }
+    }
+    async function loadCellDashboard() {
+      try {
+        const ov = await apiFetch('/cell/overview');
+        document.getElementById('cell-kpis').innerHTML = [
+          ['Cyber Cell', ov.cell.cell_id], ['Cell Officers', ov.officers_count],
+          ['Cell OSINT Searches', ov.searches_count], ['Pending HQ Requests', ov.pending_inspection_requests],
+        ].map(([l, v]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div></div>`).join('');
+        const reqs = await apiFetch('/cell/inspection-requests');
+        document.getElementById('cell-insp-body').innerHTML = reqs.map(r => `
+          <tr><td><code>${r.request_id}</code></td><td><code>${r.hq_requester_officer_id}</code></td><td><strong>${r.purpose_category}</strong><br>${r.reason}</td>
+          <td>${r.scope_type}</td><td>${r.requested_duration_hours}h</td>
+          <td><span class="badge ${r.status === 'approved' ? 'ok' : (r.status === 'rejected' || r.status === 'revoked') ? 'danger' : 'warn'}">${r.status.toUpperCase()}</span></td>
+          <td class="row-actions">
+            ${r.status === 'pending' ? `<button class="btn btn-ok btn-sm" onclick="decideCellReq('${r.request_id}','approve')">Approve</button><button class="btn btn-danger btn-sm" onclick="decideCellReq('${r.request_id}','reject')">Reject</button>` : ''}
+            ${r.status === 'approved' ? `<button class="btn btn-danger btn-sm" onclick="revokeCellReq('${r.request_id}')">Revoke</button>` : ''}
+          </td></tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">No incoming HQ requests.</td></tr>';
+        const searches = await apiFetch('/cell/searches');
+        document.getElementById('cell-searches-body').innerHTML = searches.map(s => `
+          <tr><td><code>${s.search_id}</code></td><td><code>${s.officer_id}</code></td><td>${s.module}</td><td><code>${s.masked_target}</code></td><td>${s.status}</td><td>${s.created_at}</td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">No searches recorded in your cell yet.</td></tr>';
+        const offs = await apiFetch('/cell/officers');
+        document.getElementById('cell-officers-body').innerHTML = offs.map(o => `
+          <tr><td><code>${o.officer_id || '—'}</code></td><td>${o.full_name}</td><td>${o.role}</td><td>${o.designation}</td><td><span class="badge ok">${o.account_status}</span></td></tr>`).join('');
+        const hist = await apiFetch('/cell/access-history');
+        document.getElementById('cell-access-body').innerHTML = hist.map(h => `
+          <tr><td><code>${h.access_log_id}</code></td><td><code>${h.request_id}</code></td><td><code>${h.hq_officer_id}</code></td><td>${h.action}</td><td>${h.records_count}</td><td>${h.accessed_at}</td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">No HQ inspection access recorded.</td></tr>';
+      } catch (err) { console.warn(err); }
+    }
+    async function decideCellReq(reqId, action) {
+      const note = prompt(`Enter decision note to ${action} ${reqId}:`, action === 'approve' ? 'Approved for requested inspection scope' : 'Insufficient justification');
+      if (!note) return;
+      await apiFetch(`/cell/inspection-requests/${reqId}/${action}`, { method: 'POST', body: JSON.stringify({ decision_note: note }) });
+      loadCellDashboard();
+    }
+    async function revokeCellReq(reqId) {
+      const reason = prompt(`Enter revocation reason for ${reqId}:`, 'Inspection completed early');
+      if (!reason) return;
+      await apiFetch(`/cell/inspection-requests/${reqId}/revoke`, { method: 'POST', body: JSON.stringify({ reason }) });
+      loadCellDashboard();
+    }
+
     loadSession();
   </script>
 </body>
