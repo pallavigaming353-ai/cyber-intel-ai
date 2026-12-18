@@ -7,7 +7,9 @@ Supports:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -22,6 +24,16 @@ from app.models import AccountStatus, ApprovalStatus, ROLE_DEFAULT_PERMISSIONS, 
 from app.security import hash_password
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+# Fixed 64-bit signed advisory lock key serializing PostgreSQL schema migrations
+MIGRATION_ADVISORY_LOCK_KEY = 682745190312456790
+
+
+def _strip_outer_transaction(sql_text: str) -> str:
+    """Strip top-level BEGIN; / COMMIT; wrappers so migrations execute atomically
+    inside Database.init_schema()'s pg_advisory_xact_lock transaction."""
+    cleaned = re.sub(r"^(\s*(?:--[^\n]*\n|\s)*)BEGIN\s*;\s*", r"\1", sql_text, count=1, flags=re.I)
+    cleaned = re.sub(r"\s*COMMIT\s*;(\s*(?:--[^\n]*\n|\s)*)$", r"\1", cleaned, count=1, flags=re.I)
+    return cleaned
 
 
 def utc_now_iso() -> str:
@@ -78,6 +90,12 @@ class _PostgresCompatConnection:
 
 SQLITE_SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    filename TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS officer_id_counters (
     year INTEGER PRIMARY KEY,
@@ -343,9 +361,40 @@ class Database:
         if self.dialect == "postgresql":
             migration_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
             with self.connection() as conn:
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(?)",
+                    (MIGRATION_ADVISORY_LOCK_KEY,),
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS schema_migrations (
+                        filename TEXT PRIMARY KEY,
+                        sha256 TEXT NOT NULL,
+                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+                applied_rows = conn.execute(
+                    "SELECT filename, sha256 FROM schema_migrations"
+                ).fetchall()
+                applied = {r["filename"]: r["sha256"] for r in applied_rows}
+
                 for mf in migration_files:
                     sql_text = mf.read_text(encoding="utf-8")
-                    conn._conn.execute(sql_text)
+                    checksum = hashlib.sha256(sql_text.encode("utf-8")).hexdigest()
+                    if mf.name in applied:
+                        if applied[mf.name] != checksum:
+                            raise RuntimeError(
+                                f"Migration checksum mismatch for '{mf.name}': "
+                                f"recorded={applied[mf.name]}, current={checksum}. "
+                                "Refusing to proceed."
+                            )
+                        continue
+                    conn._conn.execute(_strip_outer_transaction(sql_text))
+                    conn.execute(
+                        "INSERT INTO schema_migrations (filename, sha256, applied_at) VALUES (?, ?, ?)",
+                        (mf.name, checksum, utc_now_iso()),
+                    )
             return
 
         with self.connection() as conn:
@@ -405,11 +454,13 @@ class Database:
         return f"CIA-CASE-{year}-{seq:06d}"
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
-        """Create initial Super Admin on first empty DB init with mandatory password rotation."""
-        pwd = (settings.bootstrap_super_admin_password or "").strip()
-        if not pwd or pwd.startswith("REPLACE_WITH"):
-            return None
+        """Create initial Super Admin on first empty DB init with mandatory password rotation.
 
+        If a Super Admin already exists, returns None cleanly even when
+        BOOTSTRAP_SUPER_ADMIN_PASSWORD is unset (safe normal restarts).
+        If the database has no Super Admin, raises a clear RuntimeError unless a
+        valid BOOTSTRAP_SUPER_ADMIN_PASSWORD (>= 12 chars, non-placeholder) is set.
+        """
         with self.connection() as conn:
             existing = conn.execute(
                 "SELECT id FROM officers WHERE role = ? LIMIT 1",
@@ -417,6 +468,15 @@ class Database:
             ).fetchone()
             if existing:
                 return None
+
+            pwd = (settings.bootstrap_super_admin_password or "").strip()
+            if not pwd or pwd.startswith("REPLACE_WITH") or len(pwd) < 12:
+                raise RuntimeError(
+                    "Initial Super Admin bootstrap required: database has no Super Admin "
+                    "account and BOOTSTRAP_SUPER_ADMIN_PASSWORD is missing or shorter than "
+                    "12 characters. Set BOOTSTRAP_SUPER_ADMIN_PASSWORD for first-time "
+                    "initialization, then remove it after rotating the password."
+                )
 
             now = utc_now_iso()
             user_id = str(uuid.uuid4())

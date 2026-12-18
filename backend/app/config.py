@@ -38,7 +38,7 @@ class Settings:
         default_factory=lambda: os.getenv("BOOTSTRAP_SUPER_ADMIN_EMAIL", "superadmin@cyberintel.gov.in")
     )
     bootstrap_super_admin_password: str = field(
-        default_factory=lambda: os.getenv("BOOTSTRAP_SUPER_ADMIN_PASSWORD", "ChangeMe!Strong2026")
+        default_factory=lambda: os.getenv("BOOTSTRAP_SUPER_ADMIN_PASSWORD", "")
     )
     bootstrap_super_admin_name: str = field(
         default_factory=lambda: os.getenv("BOOTSTRAP_SUPER_ADMIN_NAME", "Chief Cyber Nodal Officer")

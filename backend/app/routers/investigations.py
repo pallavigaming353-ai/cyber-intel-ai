@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from app.audit import record_audit_event
+from app.audit import normalize_audit_timestamp, record_audit_event
 from app.database import utc_now_iso
 from app.models import (
     CreateInvestigationRequest,
@@ -33,7 +33,7 @@ def _row_to_case(row) -> InvestigationRecord:
         status=row["status"],
         owner_user_id=row["owner_user_id"],
         owner_officer_id=row["owner_officer_id"],
-        created_at=row["created_at"],
+        created_at=normalize_audit_timestamp(row["created_at"]),
     )
 
 
