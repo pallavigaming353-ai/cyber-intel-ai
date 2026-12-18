@@ -41,6 +41,7 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:audit:verify",
         "admin:security:read",
         "admin:exports:read",
+        "admin:system_test",
         "investigations:read_all",
         "investigations:create",
         "osint:run",
@@ -57,6 +58,7 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:audit:verify",
         "admin:security:read",
         "admin:exports:read",
+        "admin:system_test",
         "investigations:read_all",
     ],
     Role.SENIOR_OFFICER: [
@@ -125,6 +127,11 @@ class LoginRequest(BaseModel):
         return v.strip().lower()
 
 
+class RotatePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=12, max_length=128)
+
+
 class OfficerProfile(BaseModel):
     id: str
     officer_id: Optional[str]
@@ -143,6 +150,7 @@ class OfficerProfile(BaseModel):
     approved_by: Optional[str]
     approved_at: Optional[str]
     rejection_reason: Optional[str]
+    must_rotate_password: bool = False
     created_at: str
     last_login_at: Optional[str]
 
@@ -245,17 +253,8 @@ class InvestigationRecord(BaseModel):
 
 class RunOSINTRequest(BaseModel):
     modules: list[OSINTModuleName] = Field(..., min_length=1, max_length=8)
-    identifier_value: Optional[str] = Field(
-        default=None,
-        max_length=300,
-        description="Optional override identifier; defaults to the case's primary identifier.",
-    )
-    search_purpose: Optional[str] = Field(
-        default=None,
-        min_length=5,
-        max_length=500,
-        description="Optional specific justification for this search; defaults to case lawful_purpose.",
-    )
+    identifier_value: Optional[str] = Field(default=None, max_length=300)
+    search_purpose: Optional[str] = Field(default=None, min_length=5, max_length=500)
 
 
 class OSINTFindingRecord(BaseModel):

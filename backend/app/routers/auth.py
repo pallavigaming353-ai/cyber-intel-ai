@@ -1,8 +1,7 @@
-"""Authentication endpoints: registration, login, Google OAuth (pending-gated), and session logout."""
+"""Authentication endpoints: registration, login, Google OAuth (pending-gated), password rotation, and session logout."""
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -19,6 +18,7 @@ from app.models import (
     OfficerProfile,
     OfficerRegisterRequest,
     Role,
+    RotatePasswordRequest,
 )
 from app.rbac import get_client_ip, get_current_officer, row_to_officer_profile
 from app.security import create_access_token, hash_password, verify_password
@@ -74,14 +74,12 @@ def _issue_session_token(request: Request, conn, officer_row) -> AuthTokenRespon
 
 @router.post("/register", response_model=OfficerProfile, status_code=status.HTTP_201_CREATED)
 def register_officer(payload: OfficerRegisterRequest, request: Request) -> OfficerProfile:
-    """Create a pending officer registration.
-
-    Never assigns an Officer ID or intelligence permissions at signup; requires Admin approval.
-    """
+    """Create a pending officer registration (never auto-approves or issues an Officer ID)."""
     db = request.app.state.db
     ip = get_client_ip(request)
     now = utc_now_iso()
     user_id = str(uuid.uuid4())
+    bool_false = False if db.dialect == "postgresql" else 0
 
     with db.connection() as conn:
         existing = conn.execute(
@@ -99,14 +97,15 @@ def register_officer(payload: OfficerRegisterRequest, request: Request) -> Offic
                 id, officer_id, full_name, email, phone, phone_verified,
                 password_hash, auth_provider, role, department, designation,
                 jurisdiction, permissions_json, account_status, approval_status,
-                created_at, updated_at
-            ) VALUES (?, NULL, ?, ?, ?, 0, ?, 'local', ?, ?, ?, ?, '[]', ?, ?, ?, ?)
+                must_rotate_password, created_at, updated_at
+            ) VALUES (?, NULL, ?, ?, ?, ?, ?, 'local', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
                 payload.full_name.strip(),
                 payload.email,
                 payload.phone.strip() if payload.phone else None,
+                bool_false,
                 hash_password(payload.password),
                 Role.INVESTIGATING_OFFICER.value,
                 payload.department.strip(),
@@ -114,6 +113,7 @@ def register_officer(payload: OfficerRegisterRequest, request: Request) -> Offic
                 payload.jurisdiction.strip(),
                 AccountStatus.PENDING.value,
                 ApprovalStatus.PENDING.value,
+                bool_false,
                 now,
                 now,
             ),
@@ -139,16 +139,12 @@ def register_officer(payload: OfficerRegisterRequest, request: Request) -> Offic
 
 @router.post("/oauth/google", response_model=AuthTokenResponse)
 def google_oauth_signin(payload: GoogleOAuthRequest, request: Request) -> AuthTokenResponse:
-    """Authenticate via Google OAuth 2.0 ID token.
-
-    CRITICAL SECURITY RULE: Google authentication NEVER automatically grants
-    investigator access or assigns an Officer ID. New Google accounts start as
-    `pending` and must be verified & approved by an Admin.
-    """
+    """Authenticate via Google OAuth 2.0 ID token (strictly pending-gated for new officers)."""
     settings = request.app.state.settings
     db = request.app.state.db
     verifier = request.app.state.google_verifier
     ip = get_client_ip(request)
+    bool_false = False if db.dialect == "postgresql" else 0
 
     try:
         claims = verifier(payload.id_token, settings.google_oauth_client_id)
@@ -178,13 +174,14 @@ def google_oauth_signin(payload: GoogleOAuthRequest, request: Request) -> AuthTo
                     id, officer_id, full_name, email, phone, phone_verified,
                     password_hash, auth_provider, external_auth_sub, role,
                     department, designation, jurisdiction, permissions_json,
-                    account_status, approval_status, created_at, updated_at
-                ) VALUES (?, NULL, ?, ?, NULL, 0, NULL, 'google', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)
+                    account_status, approval_status, must_rotate_password, created_at, updated_at
+                ) VALUES (?, NULL, ?, ?, NULL, ?, NULL, 'google', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
                     claims["name"],
                     claims["email"],
+                    bool_false,
                     claims["sub"],
                     Role.INVESTIGATING_OFFICER.value,
                     payload.department.strip(),
@@ -192,6 +189,7 @@ def google_oauth_signin(payload: GoogleOAuthRequest, request: Request) -> AuthTo
                     payload.jurisdiction.strip(),
                     AccountStatus.PENDING.value,
                     ApprovalStatus.PENDING.value,
+                    bool_false,
                     now,
                     now,
                 ),
@@ -289,6 +287,50 @@ def login_officer(payload: LoginRequest, request: Request) -> AuthTokenResponse:
             details={"provider": "local", "account_status": row["account_status"]},
         )
         return _issue_session_token(request, conn, row)
+
+
+@router.post("/rotate-password", response_model=OfficerProfile)
+def rotate_password(
+    payload: RotatePasswordRequest,
+    request: Request,
+    officer: OfficerProfile = Depends(get_current_officer),
+) -> OfficerProfile:
+    """Rotate password (mandatory after initial Super Admin bootstrap)."""
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must differ from current password.",
+        )
+
+    db = request.app.state.db
+    now = utc_now_iso()
+    bool_false = False if db.dialect == "postgresql" else 0
+
+    with db.connection() as conn:
+        row = conn.execute("SELECT * FROM officers WHERE id = ?", (officer.id,)).fetchone()
+        if not row or not verify_password(payload.current_password, row["password_hash"]):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Current password is incorrect.",
+            )
+        conn.execute(
+            "UPDATE officers SET password_hash = ?, must_rotate_password = ?, updated_at = ? WHERE id = ?",
+            (hash_password(payload.new_password), bool_false, now, officer.id),
+        )
+        record_audit_event(
+            conn,
+            action="auth.password_rotated",
+            actor_user_id=officer.id,
+            actor_officer_id=officer.officer_id,
+            actor_role=officer.role.value,
+            severity="info",
+            target_type="officer",
+            target_id=officer.id,
+            ip_address=get_client_ip(request),
+            details={"cleared_mandatory_rotation": True},
+        )
+        updated = conn.execute("SELECT * FROM officers WHERE id = ?", (officer.id,)).fetchone()
+        return row_to_officer_profile(updated)
 
 
 @router.post("/logout")

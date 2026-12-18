@@ -1,8 +1,8 @@
-"""Database initialization, schema triggers, and atomic Officer/Case ID generation.
+"""Dual-dialect Database Manager (PostgreSQL via psycopg v3 + SQLite for local dev/CI).
 
-Uses SQLite for local development and automated testing, mirroring the exact
-constraints and triggers defined in migrations/001_phase1_foundation.sql and
-migrations/002_phase2_phase3_osint_and_monitoring.sql for PostgreSQL.
+Supports:
+  - Production / Staging: `postgresql://...` or `postgres://...` (Neon / Supabase / RDS)
+  - Local Dev / Automated Tests: `sqlite:///...` or `sqlite:///:memory:`
 """
 
 from __future__ import annotations
@@ -10,19 +10,68 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from app.config import Settings
 from app.models import AccountStatus, ApprovalStatus, ROLE_DEFAULT_PERMISSIONS, Role
 from app.security import hash_password
 
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def translate_qmark_to_pyformat(sql: str) -> str:
+    """Convert SQLite `?` parameter placeholders to psycopg `%s` outside string literals."""
+    out: list[str] = []
+    in_single = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "'":
+            if in_single and i + 1 < len(sql) and sql[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_single = not in_single
+            out.append(ch)
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        elif ch == "%" and not in_single:
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _PostgresCompatConnection:
+    """Thin wrapper around a psycopg v3 connection exposing SQLite-compatible `.execute()`."""
+
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+        pg_sql = translate_qmark_to_pyformat(sql)
+        cur = self._conn.cursor()
+        cur.execute(pg_sql, params or None)
+        return cur
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
 
 
 SQLITE_SCHEMA_SQL = """
@@ -64,6 +113,7 @@ CREATE TABLE IF NOT EXISTS officers (
     approved_by TEXT REFERENCES officers(id),
     approved_at TEXT,
     rejection_reason TEXT,
+    must_rotate_password INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_login_at TEXT
@@ -73,7 +123,6 @@ CREATE INDEX IF NOT EXISTS idx_officers_officer_id ON officers(officer_id);
 CREATE INDEX IF NOT EXISTS idx_officers_status ON officers(account_status);
 CREATE INDEX IF NOT EXISTS idx_officers_email ON officers(email);
 
--- Enforce immutability of officer_id once assigned
 CREATE TRIGGER IF NOT EXISTS trg_prevent_officer_id_change
 BEFORE UPDATE OF officer_id ON officers
 WHEN OLD.officer_id IS NOT NULL AND NEW.officer_id IS NOT OLD.officer_id
@@ -147,7 +196,6 @@ CREATE TABLE IF NOT EXISTS investigations (
 CREATE INDEX IF NOT EXISTS idx_investigations_owner ON investigations(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_investigations_case_id ON investigations(case_id);
 
--- Phase 2 & Phase 3 Tables
 CREATE TABLE IF NOT EXISTS osint_runs (
     run_id TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
@@ -210,31 +258,37 @@ CREATE INDEX IF NOT EXISTS idx_export_logs_officer ON export_logs(officer_user_i
 
 
 class Database:
-    """Thread-safe SQLite database manager with atomic ID generation."""
+    """Thread-safe dual-dialect Database manager (PostgreSQL + SQLite)."""
 
     def __init__(self, database_url: str, officer_id_prefix: str = "CIA-OFF") -> None:
-        self.database_url = database_url
+        self.database_url = database_url.strip()
         self.officer_id_prefix = officer_id_prefix
         self._lock = threading.RLock()
-        self._db_path = self._resolve_sqlite_path(database_url)
-        if self._db_path != ":memory:":
-            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
         self._memory_conn: sqlite3.Connection | None = None
-        if self._db_path == ":memory:":
-            self._memory_conn = self._open_connection()
 
-    @staticmethod
-    def _resolve_sqlite_path(url: str) -> str:
-        if url.startswith("sqlite:///"):
-            return url[len("sqlite:///"):]
-        if url == "sqlite:///:memory:":
-            return ":memory:"
-        raise ValueError(
-            "Local runner supports sqlite:/// URLs. "
-            "For PostgreSQL, apply backend/migrations/001 & 002 SQL files and use psycopg."
-        )
+        if self.database_url.startswith(("postgresql://", "postgres://")):
+            self.dialect = "postgresql"
+            self._db_path = ""
+            # Normalize legacy postgres:// scheme for psycopg v3
+            if self.database_url.startswith("postgres://"):
+                self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
+        elif self.database_url.startswith("sqlite:///"):
+            self.dialect = "sqlite"
+            self._db_path = self.database_url[len("sqlite:///"):]
+            if self._db_path != ":memory:":
+                Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            else:
+                self._memory_conn = self._open_sqlite()
+        elif self.database_url == "sqlite:///:memory:":
+            self.dialect = "sqlite"
+            self._db_path = ":memory:"
+            self._memory_conn = self._open_sqlite()
+        else:
+            raise ValueError(
+                "Unsupported DATABASE_URL scheme. Expected postgresql:// or sqlite:///."
+            )
 
-    def _open_connection(self) -> sqlite3.Connection:
+    def _open_sqlite(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
@@ -242,14 +296,38 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL;")
         return conn
 
+    def _open_postgres(self) -> _PostgresCompatConnection:
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise RuntimeError(
+                "PostgreSQL driver 'psycopg[binary]' is required for postgresql:// DATABASE_URL. "
+                "Install it with: pip install 'psycopg[binary]>=3.2.0'"
+            ) from exc
+        raw = psycopg.connect(self.database_url, row_factory=dict_row, connect_timeout=10)
+        return _PostgresCompatConnection(raw)
+
     @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
+    def connection(self) -> Iterator[Any]:
+        if self.dialect == "postgresql":
+            conn = self._open_postgres()
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+
         with self._lock:
             if self._memory_conn is not None:
                 yield self._memory_conn
                 self._memory_conn.commit()
             else:
-                conn = self._open_connection()
+                conn = self._open_sqlite()
                 try:
                     yield conn
                     conn.commit()
@@ -260,14 +338,49 @@ class Database:
                     conn.close()
 
     def init_schema(self) -> None:
+        if self.dialect == "postgresql":
+            migration_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
+            with self.connection() as conn:
+                for mf in migration_files:
+                    sql_text = mf.read_text(encoding="utf-8")
+                    conn._conn.execute(sql_text)
+            return
+
         with self.connection() as conn:
             conn.executescript(SQLITE_SCHEMA_SQL)
+            # Idempotently add must_rotate_password if upgrading an existing local SQLite DB
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(officers)").fetchall()}
+            if "must_rotate_password" not in cols:
+                conn.execute(
+                    "ALTER TABLE officers ADD COLUMN must_rotate_password INTEGER NOT NULL DEFAULT 0"
+                )
 
-    def generate_next_officer_id(self, conn: sqlite3.Connection) -> str:
+    def ping(self) -> dict[str, Any]:
+        """Verify live database connectivity and return latency & dialect (no credentials)."""
+        t0 = time.perf_counter()
+        with self.connection() as conn:
+            if self.dialect == "postgresql":
+                ver = conn.execute("SELECT version() AS v").fetchone()["v"]
+                # Also verify core table exists
+                cnt = conn.execute("SELECT COUNT(*) AS c FROM officers").fetchone()["c"]
+            else:
+                ver = f"SQLite {sqlite3.sqlite_version}"
+                cnt = conn.execute("SELECT COUNT(*) AS c FROM officers").fetchone()["c"]
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "connected": True,
+            "dialect": self.dialect,
+            "server_version": str(ver).split("\n")[0][:80],
+            "officers_table_accessible": True,
+            "officers_count": int(cnt),
+            "latency_ms": latency_ms,
+        }
+
+    def generate_next_officer_id(self, conn: Any) -> str:
         year = datetime.now(timezone.utc).year
         conn.execute(
             "INSERT INTO officer_id_counters (year, last_seq) VALUES (?, 1) "
-            "ON CONFLICT(year) DO UPDATE SET last_seq = last_seq + 1",
+            "ON CONFLICT(year) DO UPDATE SET last_seq = officer_id_counters.last_seq + 1",
             (year,),
         )
         row = conn.execute(
@@ -276,11 +389,11 @@ class Database:
         seq = int(row["last_seq"])
         return f"{self.officer_id_prefix}-{year}-{seq:06d}"
 
-    def generate_next_case_id(self, conn: sqlite3.Connection) -> str:
+    def generate_next_case_id(self, conn: Any) -> str:
         year = datetime.now(timezone.utc).year
         conn.execute(
             "INSERT INTO case_id_counters (year, last_seq) VALUES (?, 1) "
-            "ON CONFLICT(year) DO UPDATE SET last_seq = last_seq + 1",
+            "ON CONFLICT(year) DO UPDATE SET last_seq = case_id_counters.last_seq + 1",
             (year,),
         )
         row = conn.execute(
@@ -290,6 +403,11 @@ class Database:
         return f"CIA-CASE-{year}-{seq:06d}"
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
+        """Create initial Super Admin on first empty DB init with mandatory password rotation."""
+        pwd = (settings.bootstrap_super_admin_password or "").strip()
+        if not pwd or pwd.startswith("REPLACE_WITH"):
+            return None
+
         with self.connection() as conn:
             existing = conn.execute(
                 "SELECT id FROM officers WHERE role = ? LIMIT 1",
@@ -302,14 +420,17 @@ class Database:
             user_id = str(uuid.uuid4())
             officer_id = self.generate_next_officer_id(conn)
             perms = ROLE_DEFAULT_PERMISSIONS[Role.SUPER_ADMIN]
+            bool_false = False if self.dialect == "postgresql" else 0
+            bool_true = True if self.dialect == "postgresql" else 1
+
             conn.execute(
                 """
                 INSERT INTO officers (
                     id, officer_id, full_name, email, phone, phone_verified,
                     password_hash, auth_provider, role, department, designation,
                     jurisdiction, permissions_json, account_status, approval_status,
-                    approved_by, approved_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    approved_by, approved_at, must_rotate_password, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -317,8 +438,8 @@ class Database:
                     settings.bootstrap_super_admin_name,
                     settings.bootstrap_super_admin_email.strip().lower(),
                     None,
-                    0,
-                    hash_password(settings.bootstrap_super_admin_password),
+                    bool_false,
+                    hash_password(pwd),
                     "local",
                     Role.SUPER_ADMIN.value,
                     "Cyber Crime Headquarters",
@@ -329,6 +450,7 @@ class Database:
                     ApprovalStatus.APPROVED.value,
                     user_id,
                     now,
+                    bool_true,
                     now,
                     now,
                 ),
