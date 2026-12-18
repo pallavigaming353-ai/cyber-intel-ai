@@ -1,4 +1,4 @@
-"""Module E — Live IP Intelligence (ASN, RDAP, approximate network geolocation, Reverse DNS, AbuseIPDB)."""
+"""Module E — Live IP Intelligence (ASN, IANA/RIR RDAP, approximate network geolocation, Reverse DNS, AbuseIPDB)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class IPOSINTAdapter(OSINTAdapter):
     implementation_status = "live"
     requires_api_key = ["ABUSEIPDB_API_KEY (optional, for reputation score)"]
     free_tier_notes = (
-        "RDAP, ipwho.is, and Reverse DNS (PTR) require no API key. "
+        "IANA/RIR RDAP (rdap.org), ipwho.is, and Reverse DNS (PTR) require no API key. "
         "AbuseIPDB offers a free tier (1,000 checks/day) with server-side ABUSEIPDB_API_KEY."
     )
     compliance_notice = (
@@ -96,6 +96,7 @@ class IPOSINTAdapter(OSINTAdapter):
         city = payload.get("city")
         region = payload.get("region")
         country = payload.get("country")
+        country_code = payload.get("country_code")
 
         return OSINTFinding(
             module=self.module_name,
@@ -117,6 +118,7 @@ class IPOSINTAdapter(OSINTAdapter):
                 "approximate_city": city,
                 "approximate_region": region,
                 "approximate_country": country,
+                "approximate_country_code": country_code,
                 "location_precision": "approximate_network_level_not_physical_location",
                 "disclaimer": self.compliance_notice,
             },
@@ -125,13 +127,14 @@ class IPOSINTAdapter(OSINTAdapter):
     def _query_rdap(
         self, ip_str: str, http_client: httpx.Client, timeout: float
     ) -> OSINTFinding:
-        url = f"https://rdap.arin.net/registry/ip/{ip_str}"
+        # Use IANA RDAP bootstrap redirector so all 5 RIRs (APNIC, RIPE, ARIN, LACNIC, AFRINIC) resolve accurately.
+        url = f"https://rdap.org/ip/{ip_str}"
         outcome, payload, err = safe_get_json(http_client, url, timeout=timeout)
         if outcome != "ok" or not isinstance(payload, dict):
             return OSINTFinding(
                 module=self.module_name,
                 category="ip_rdap",
-                source_name="ARIN/RIR RDAP",
+                source_name="IANA/RIR RDAP (rdap.org)",
                 source_url=url,
                 data_status=status_from_outcome(outcome),
                 confidence="informational",
@@ -146,7 +149,7 @@ class IPOSINTAdapter(OSINTAdapter):
         return OSINTFinding(
             module=self.module_name,
             category="ip_rdap",
-            source_name="ARIN/RIR RDAP",
+            source_name="IANA/RIR RDAP (rdap.org)",
             source_url=url,
             data_status=DataStatus.FOUND,
             confidence="high",

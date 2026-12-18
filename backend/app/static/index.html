@@ -183,6 +183,10 @@
           <h3 style="margin-bottom:10px">My Investigations</h3>
           <table><thead><tr><th>Case ID</th><th>Ref</th><th>Title</th><th>Identifier</th><th>Actions</th></tr></thead><tbody id="cases-body"></tbody></table>
         </div>
+        <div id="case-intel-card" class="card hidden">
+          <h3 id="case-intel-title" style="margin-bottom:8px">Case Intelligence View</h3>
+          <div id="case-intel-body" style="font-size:0.83rem;color:var(--muted)"></div>
+        </div>
       </section>
 
       <!-- LIVE OSINT ENGINE + SYNTHETIC PUBLIC TEST PRESETS -->
@@ -194,6 +198,7 @@
               <button class="btn btn-ghost btn-sm" type="button" onclick="applyPreset('domain','example.com')">Preset: example.com</button>
               <button class="btn btn-ghost btn-sm" type="button" onclick="applyPreset('ip','93.184.216.34')">Preset: 93.184.216.34</button>
               <button class="btn btn-ghost btn-sm" type="button" onclick="applyPreset('email','test@example.com')">Preset: test@example.com</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="applyPreset('username','octocat')">Preset: octocat</button>
             </div>
           </div>
           <form onsubmit="handleRunOsint(event)" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
@@ -202,16 +207,22 @@
               <label>OSINT Module</label>
               <select id="osint-module">
                 <option value="domain">Domain Intelligence (RDAP / DNS / CT)</option>
-                <option value="ip">IP Intelligence (ASN / Geo / RDAP / PTR / AbuseIPDB)</option>
+                <option value="ip">IP Intelligence (ASN / Geo / IANA RDAP / PTR / AbuseIPDB)</option>
                 <option value="email">Email Intelligence (MX / SPF / DKIM / DMARC / HIBP)</option>
-                <option value="phone">Phone Intelligence (E.164 Validator + Adapter)</option>
-                <option value="username">Username Intelligence (Adapter)</option>
-                <option value="threat">Threat Intelligence (Adapter)</option>
+                <option value="username">Username Intelligence (GitHub / GitLab Public APIs)</option>
+                <option value="web">Web Intelligence (Public HTTP Metadata / Google CSE)</option>
+                <option value="phone">Phone Intelligence (ITU-T E.164 + Carrier Adapter)</option>
+                <option value="social">Social Media Intelligence (URL Validator + Adapter)</option>
+                <option value="threat">Threat Intelligence (VirusTotal / AlienVault OTX)</option>
               </select>
             </div>
             <div><label>Target Identifier (optional override)</label><input id="osint-target" placeholder="Leave blank to use case identifier" /></div>
-            <div style="grid-column:1/-1"><button class="btn" type="submit">Execute Lawful OSINT Search</button></div>
+            <div style="grid-column:1/-1" class="row-actions">
+              <button class="btn" type="submit">Execute Lawful OSINT Search</button>
+              <button class="btn btn-ghost" type="button" onclick="handlePlanOsint()">Preview Intelligence Plan</button>
+            </div>
           </form>
+          <div id="osint-plan" class="alert hidden"></div>
           <div id="osint-msg" class="alert hidden"></div>
         </div>
         <div class="card">
@@ -502,7 +513,12 @@
         const list = await apiFetch('/investigations');
         document.getElementById('cases-body').innerHTML = list.map(c =>
           `<tr><td><code>${c.case_id}</code></td><td>${c.case_reference}</td><td>${c.title}</td><td>${c.identifier_type}: ${c.identifier_value}</td>
-          <td><button class="btn btn-ghost btn-sm" onclick="exportCase('${c.case_id}')">Export JSON</button></td></tr>`
+          <td class="row-actions">
+            <button class="btn btn-ghost btn-sm" onclick="viewCaseTimeline('${c.case_id}')">Timeline</button>
+            <button class="btn btn-ghost btn-sm" onclick="viewCaseGraph('${c.case_id}')">Graph</button>
+            <button class="btn btn-ghost btn-sm" onclick="exportCase('${c.case_id}')">Export JSON</button>
+            <button class="btn btn-ok btn-sm" onclick="exportCasePdf('${c.case_id}')">Export PDF</button>
+          </td></tr>`
         ).join('') || '<tr><td colspan="5" style="color:var(--muted)">No cases yet.</td></tr>';
         document.getElementById('osint-case-id').innerHTML = list.map(c =>
           `<option value="${c.case_id}">${c.case_id} — ${c.title} (${c.identifier_value})</option>`
@@ -510,6 +526,16 @@
       } catch (err) {
         document.getElementById('cases-body').innerHTML = `<tr><td colspan="5" style="color:var(--warn)">${err.message}</td></tr>`;
       }
+    }
+    async function handlePlanOsint() {
+      const target = document.getElementById('osint-target').value.trim();
+      if (!target) { showMsg('osint-plan', 'Enter a target identifier to preview an intelligence plan.', false); return; }
+      try {
+        const p = await apiFetch('/osint/plan', { method: 'POST', body: JSON.stringify({ identifier_value: target }) });
+        const el = document.getElementById('osint-plan');
+        el.className = 'alert ok';
+        el.innerHTML = `<strong>Intelligence Plan (${p.detected_identifier_type}):</strong> Recommended modules: <code>${p.recommended_modules.join(' → ')}</code><br><span style="color:var(--muted)">${p.false_positive_guardrails.join(' ')}</span>`;
+      } catch (err) { showMsg('osint-plan', err.message, false); }
     }
     async function handleRunOsint(e) {
       e.preventDefault();
@@ -520,24 +546,85 @@
         const body = { modules: [mod] };
         if (target) body.identifier_value = target;
         const res = await apiFetch(`/investigations/${caseId}/osint/run`, { method: 'POST', body: JSON.stringify(body) });
-        showMsg('osint-msg', `Run ${res.run_id} (${res.status}) completed across ${res.sources_consulted.length} source(s).`, true);
-        document.getElementById('osint-results').innerHTML = res.findings.map(f => `
-          <div class="finding-card">
-            <div style="display:flex;justify-content:space-between;margin-bottom:6px">
+        const qs = res.quality_summary || {};
+        showMsg('osint-msg', `Run ${res.run_id} (${res.status}) — ${res.sources_consulted.length} source(s) | Duplicates: ${qs.duplicate_findings_count || 0} | Contradictions: ${qs.contradictions_count || 0}`, true);
+        const contradictionHtml = (qs.contradictions || []).length
+          ? `<div class="alert err" style="margin-bottom:10px"><strong>Cross-Source Contradictions Detected:</strong><br>${qs.contradictions.map(c => `• [${c.severity.toUpperCase()}] ${c.description}`).join('<br>')}</div>`
+          : '';
+        document.getElementById('osint-results').innerHTML = contradictionHtml + res.findings.map(f => `
+          <div class="finding-card" id="fnd-${f.finding_id}">
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
               <strong>${f.source_name} <span style="color:var(--muted)">(${f.category})</span></strong>
-              <span class="badge ${f.data_status === 'found' ? 'ok' : f.data_status === 'unavailable' ? 'danger' : 'warn'}">${f.data_status.toUpperCase()}</span>
+              <div class="row-actions">
+                <span class="badge">${(f.evidence_classification || 'indicator').toUpperCase()}</span>
+                <span class="badge">${f.source_reliability || 'N/A'}</span>
+                <span class="badge ${f.data_status === 'found' ? 'ok' : f.data_status === 'unavailable' ? 'danger' : 'warn'}">${f.data_status.toUpperCase()}</span>
+                ${f.is_duplicate ? `<span class="badge warn">DUPLICATE</span>` : ''}
+                <span id="ver-${f.finding_id}" class="badge ${f.verification_status === 'verified' ? 'ok' : f.verification_status === 'rejected' ? 'danger' : ''}">${f.verification_status.toUpperCase()}</span>
+              </div>
             </div>
             <p style="margin-bottom:6px">${f.summary}</p>
+            <div style="font-size:0.76rem;color:var(--muted);margin-bottom:6px">${f.match_reasoning || ''}</div>
+            ${(f.false_positive_warnings || []).length ? `<div style="font-size:0.74rem;color:var(--warn);margin-bottom:6px">⚠ ${f.false_positive_warnings[0]}</div>` : ''}
             <pre>${JSON.stringify(f.data, null, 2)}</pre>
-            <div style="font-size:0.75rem;color:var(--muted);margin-top:6px">
-              Collected: <code>${f.collected_at}</code> &nbsp;|&nbsp; Source: <a href="${f.source_url}" target="_blank" rel="noopener">${f.source_url}</a>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.74rem;color:var(--muted);margin-top:6px">
+              <div>Collected: <code>${f.collected_at}</code> &nbsp;|&nbsp; SHA-256: <code>${(f.evidence_sha256 || '').slice(0, 14)}…</code> &nbsp;|&nbsp; Source: <a href="${f.source_url}" target="_blank" rel="noopener">${f.source_url}</a></div>
+              <div class="row-actions">
+                <button class="btn btn-ok btn-sm" onclick="verifyFinding('${caseId}','${f.finding_id}','verified')">Mark Verified</button>
+                <button class="btn btn-danger btn-sm" onclick="verifyFinding('${caseId}','${f.finding_id}','rejected')">Reject</button>
+              </div>
             </div>
           </div>`).join('');
       } catch (err) { showMsg('osint-msg', err.message, false); }
     }
+    async function verifyFinding(caseId, findingId, statusVal) {
+      const note = prompt(`Enter officer verification note for marking ${findingId} as ${statusVal}:`, 'Corroborated via independent lawful check');
+      if (!note) return;
+      try {
+        const res = await apiFetch(`/investigations/${caseId}/findings/${findingId}/verify`, {
+          method: 'PATCH',
+          body: JSON.stringify({ verification_status: statusVal, verification_note: note }),
+        });
+        const pill = document.getElementById(`ver-${findingId}`);
+        if (pill) {
+          pill.textContent = res.verification_status.toUpperCase();
+          pill.className = 'badge ' + (res.verification_status === 'verified' ? 'ok' : 'danger');
+        }
+      } catch (err) { alert(err.message); }
+    }
+    async function viewCaseTimeline(caseId) {
+      const t = await apiFetch(`/investigations/${caseId}/timeline`);
+      document.getElementById('case-intel-card').classList.remove('hidden');
+      document.getElementById('case-intel-title').textContent = `Investigation Timeline — ${caseId} (${t.total_events} events)`;
+      document.getElementById('case-intel-body').innerHTML = t.events.map(ev =>
+        `<p>• <code>${ev.timestamp}</code> <strong>[${ev.event_type}]</strong> ${ev.title} <span style="color:var(--muted)">(${ev.actor_officer_id || 'system'})</span></p>`
+      ).join('') || '<p>No timeline events recorded.</p>';
+    }
+    async function viewCaseGraph(caseId) {
+      const g = await apiFetch(`/investigations/${caseId}/graph`);
+      document.getElementById('case-intel-card').classList.remove('hidden');
+      document.getElementById('case-intel-title').textContent = `Entity Relationship Graph — ${caseId} (${g.node_count} nodes, ${g.edge_count} edges)`;
+      document.getElementById('case-intel-body').innerHTML =
+        `<p style="margin-bottom:6px"><strong>Relationships:</strong></p>` +
+        (g.edges.map(e => `<p>• <code>${e.source}</code> —<strong>${e.relation}</strong>→ <code>${e.target}</code> <span class="badge">${e.evidence_classification}</span> (${e.source_name})</p>`).join('') || '<p>No entity links extracted yet.</p>');
+    }
     async function exportCase(caseId) {
       const res = await apiFetch(`/investigations/${caseId}/export`, { method: 'POST' });
-      alert(`Export ${res.export_id} logged.\nSHA-256: ${res.sha256_hash}`);
+      alert(`JSON Export ${res.export_id} logged.\nSHA-256: ${res.sha256_hash}`);
+    }
+    async function exportCasePdf(caseId) {
+      const res = await fetch(`${API}/investigations/${caseId}/export/pdf`, {
+        method: 'POST',
+        headers: token ? { 'Authorization': 'Bearer ' + token } : {},
+      });
+      if (!res.ok) { alert('PDF export failed'); return; }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${caseId}_report.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
     async function loadAdminOverview() {
       const ov = await apiFetch('/admin/overview');

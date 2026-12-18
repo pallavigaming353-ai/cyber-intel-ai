@@ -16,9 +16,36 @@ COMMON_DKIM_SELECTORS = ("google", "default", "selector1", "selector2", "k1")
 DISPOSABLE_DOMAINS = {
     "mailinator.com",
     "guerrillamail.com",
+    "guerrillamail.net",
+    "guerrillamail.org",
+    "sharklasers.com",
+    "grr.la",
     "tempmail.com",
+    "temp-mail.org",
     "10minutemail.com",
+    "10minutemail.net",
     "yopmail.com",
+    "yopmail.fr",
+    "yopmail.net",
+    "trashmail.com",
+    "trashmail.me",
+    "maildrop.cc",
+    "dispostable.com",
+    "getnada.com",
+    "nada.email",
+    "mohmal.com",
+    "throwawaymail.com",
+    "fakeinbox.com",
+    "mintemail.com",
+    "mailnesia.com",
+    "mytemp.email",
+    "tempail.com",
+    "burnermail.io",
+    "emailondeck.com",
+    "getairmail.com",
+    "inboxbear.com",
+    "moakt.com",
+    "spamgourmet.com",
 }
 
 
@@ -28,6 +55,22 @@ def validate_email_target(raw: str) -> tuple[str, str]:
         raise ValueError(f"Invalid email address format: '{raw}'")
     _, domain = cleaned.split("@", 1)
     return cleaned, domain
+
+
+def _parse_dmarc_policy(dmarc_records: list[str]) -> str | None:
+    for rec in dmarc_records:
+        m = re.search(r"\bp=(none|quarantine|reject)\b", rec, re.IGNORECASE)
+        if m:
+            return m.group(1).lower()
+    return None
+
+
+def _parse_spf_qualifier(spf_records: list[str]) -> str | None:
+    for rec in spf_records:
+        m = re.search(r"([~\-\+\?])all\b", rec, re.IGNORECASE)
+        if m:
+            return f"{m.group(1)}all"
+    return None
 
 
 class EmailOSINTAdapter(OSINTAdapter):
@@ -180,6 +223,8 @@ class EmailOSINTAdapter(OSINTAdapter):
                 data={"errors": errors},
             )
 
+        dmarc_policy = _parse_dmarc_policy(dmarc_records)
+        spf_qualifier = _parse_spf_qualifier(spf_records)
         any_present = bool(spf_records or dmarc_records or dkim_found)
         return OSINTFinding(
             module=self.module_name,
@@ -189,13 +234,15 @@ class EmailOSINTAdapter(OSINTAdapter):
             data_status=DataStatus.FOUND if any_present else DataStatus.NOT_FOUND,
             confidence="high",
             summary=(
-                f"SPF: {'present' if spf_records else 'none'} | "
-                f"DMARC: {'present' if dmarc_records else 'none'} | "
+                f"SPF: {'present' + (f' ({spf_qualifier})' if spf_qualifier else '') if spf_records else 'none'} | "
+                f"DMARC: {'present' + (f' (p={dmarc_policy})' if dmarc_policy else '') if dmarc_records else 'none'} | "
                 f"DKIM selectors detected: {', '.join(dkim_found.keys()) or 'none (common selectors)'}."
             ),
             data={
                 "spf_records": spf_records,
+                "spf_qualifier": spf_qualifier,
                 "dmarc_records": dmarc_records,
+                "dmarc_policy": dmarc_policy,
                 "dkim_selectors_checked": list(COMMON_DKIM_SELECTORS),
                 "dkim_found": dkim_found,
                 "partial_errors": errors,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -45,6 +45,7 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "investigations:read_all",
         "investigations:create",
         "osint:run",
+        "evidence:manage",
         "reports:export",
     ],
     Role.ADMIN: [
@@ -251,6 +252,16 @@ class InvestigationRecord(BaseModel):
     created_at: str
 
 
+class OSINTPlanRequest(BaseModel):
+    identifier_value: str = Field(..., min_length=2, max_length=300)
+    identifier_type: Optional[IdentifierType] = None
+
+
+class VerifyFindingRequest(BaseModel):
+    verification_status: Literal["verified", "rejected", "unverified"]
+    verification_note: str = Field(..., min_length=5, max_length=500)
+
+
 class RunOSINTRequest(BaseModel):
     modules: list[OSINTModuleName] = Field(..., min_length=1, max_length=8)
     identifier_value: Optional[str] = Field(default=None, max_length=300)
@@ -272,6 +283,13 @@ class OSINTFindingRecord(BaseModel):
     verification_status: str
     summary: str
     data: dict[str, Any] = Field(default_factory=dict)
+    evidence_sha256: str = ""
+    evidence_classification: str = "indicator"
+    source_reliability: str = "D_unverified_open"
+    match_reasoning: str = ""
+    false_positive_warnings: list[str] = Field(default_factory=list)
+    is_duplicate: bool = False
+    duplicate_of_finding_id: Optional[str] = None
 
 
 class OSINTRunResponse(BaseModel):
@@ -285,6 +303,7 @@ class OSINTRunResponse(BaseModel):
     status: str
     created_at: str
     findings: list[OSINTFindingRecord]
+    quality_summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class AuditVerifyResponse(BaseModel):

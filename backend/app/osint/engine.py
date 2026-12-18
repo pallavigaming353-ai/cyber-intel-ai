@@ -1,4 +1,4 @@
-"""Central OSINT Orchestration Engine with per-officer rate limiting and burst detection."""
+"""Central OSINT Orchestration Engine with per-officer rate limiting, quality enrichment, and planning."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from app.osint.base import OSINTAdapter, OSINTFinding
 from app.osint.domain import DomainOSINTAdapter
 from app.osint.email_intel import EmailOSINTAdapter
 from app.osint.ip_intel import IPOSINTAdapter
+from app.osint.quality import build_intelligence_plan, enrich_finding_quality
 
 
 class RateLimitExceededError(Exception):
@@ -63,6 +64,13 @@ class OSINTOrchestrator:
             for adapter in self._adapters.values()
         ]
 
+    def plan(self, *, target: str, identifier_type: Optional[str] = None) -> dict[str, Any]:
+        return build_intelligence_plan(
+            target=target,
+            identifier_type=identifier_type,
+            available_modules=self.list_modules(),
+        )
+
     def check_rate_limit(self, officer_id: str) -> tuple[int, bool]:
         """Record a query timestamp for `officer_id`.
 
@@ -96,5 +104,7 @@ class OSINTOrchestrator:
                 if not adapter:
                     raise ValueError(f"Unsupported OSINT module: '{mod_name}'")
                 findings = adapter.run(target, client, self.settings)
+                for finding in findings:
+                    enrich_finding_quality(finding, target)
                 all_findings.extend(findings)
         return all_findings

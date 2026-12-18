@@ -1,4 +1,4 @@
-"""Investigation Case Workspace, Findings Retrieval, and Logged Evidence Export."""
+"""Investigation Case Workspace, Findings Verification, Timeline, Entity Graph & Logged Evidence Export."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.audit import normalize_audit_timestamp, record_audit_event
 from app.database import utc_now_iso
@@ -15,8 +15,16 @@ from app.models import (
     CreateInvestigationRequest,
     InvestigationRecord,
     OfficerProfile,
+    VerifyFindingRequest,
+)
+from app.osint.quality import (
+    build_case_relationship_graph,
+    detect_contradictions,
+    extract_provenance,
+    strip_provenance,
 )
 from app.rbac import get_client_ip, require_approved_officer, require_permission
+from app.reporting.pdf_generator import render_case_report_pdf
 
 router = APIRouter(prefix="/investigations", tags=["Investigations"])
 
@@ -35,6 +43,55 @@ def _row_to_case(row) -> InvestigationRecord:
         owner_officer_id=row["owner_officer_id"],
         created_at=normalize_audit_timestamp(row["created_at"]),
     )
+
+
+def _normalize_run_row(r) -> dict[str, Any]:
+    return {
+        "run_id": r["run_id"],
+        "case_id": r["case_id"],
+        "officer_id": r["officer_id"],
+        "identifier_type": r["identifier_type"],
+        "identifier_value": r["identifier_value"],
+        "lawful_purpose": r["lawful_purpose"],
+        "modules_requested": json.loads(r["modules_requested_json"]),
+        "sources_consulted": json.loads(r["sources_consulted_json"]),
+        "findings_count": r["findings_count"],
+        "status": r["status"],
+        "created_at": normalize_audit_timestamp(r["created_at"]),
+    }
+
+
+def _normalize_finding_row(f) -> dict[str, Any]:
+    raw_dict = dict(f)
+    raw_data = json.loads(f["data_json"] or "{}")
+    raw_dict["data"] = raw_data
+    prov = extract_provenance(raw_dict)
+    return {
+        "finding_id": f["finding_id"],
+        "run_id": f["run_id"],
+        "case_id": f["case_id"],
+        "officer_id": f["officer_id"],
+        "module": f["module"],
+        "category": f["category"],
+        "source_name": f["source_name"],
+        "source_url": f["source_url"],
+        "collected_at": normalize_audit_timestamp(f["collected_at"]),
+        "data_status": f["data_status"],
+        "confidence": f["confidence"],
+        "verification_status": f["verification_status"],
+        "summary": f["summary"],
+        "data": strip_provenance(raw_data),
+        "evidence_sha256": prov["evidence_sha256"],
+        "evidence_classification": prov["evidence_classification"],
+        "source_reliability": prov["source_reliability"],
+        "match_reasoning": prov["match_reasoning"],
+        "false_positive_warnings": prov["false_positive_warnings"],
+        "is_duplicate": bool(prov.get("is_duplicate", False)),
+        "duplicate_of_finding_id": prov.get("duplicate_of_finding_id"),
+        "verified_by_officer_id": prov.get("verified_by_officer_id"),
+        "verified_at": prov.get("verified_at"),
+        "verification_note": prov.get("verification_note"),
+    }
 
 
 def _assert_case_access(conn, case_row, officer: OfficerProfile, request: Request) -> None:
@@ -163,7 +220,7 @@ def get_case_findings(
     request: Request,
     officer: OfficerProfile = Depends(require_approved_officer),
 ) -> dict[str, Any]:
-    """Return all OSINT runs and source-backed findings for an authorised case."""
+    """Return all OSINT runs, source-backed findings, provenance hashes, and contradictions."""
     db = request.app.state.db
     with db.connection() as conn:
         case_row = conn.execute(
@@ -182,21 +239,227 @@ def get_case_findings(
             (case_id,),
         ).fetchall()
 
+    norm_findings = [_normalize_finding_row(f) for f in findings]
+    contradictions = detect_contradictions(list(reversed(norm_findings)))
     return {
         "case": _row_to_case(case_row).model_dump(),
-        "runs": [
-            {
-                **dict(r),
-                "modules_requested": json.loads(r["modules_requested_json"]),
-                "sources_consulted": json.loads(r["sources_consulted_json"]),
-            }
-            for r in runs
-        ],
-        "findings": [
-            {**dict(f), "data": json.loads(f["data_json"])}
-            for f in findings
-        ],
+        "runs": [_normalize_run_row(r) for r in runs],
+        "findings": norm_findings,
+        "contradictions": contradictions,
     }
+
+
+@router.patch("/{case_id}/findings/{finding_id}/verify")
+def verify_case_finding(
+    case_id: str,
+    finding_id: str,
+    payload: VerifyFindingRequest,
+    request: Request,
+    officer: OfficerProfile = Depends(require_permission("evidence:manage")),
+) -> dict[str, Any]:
+    """Record officer verification (`verified`, `rejected`, or `unverified`) with audit trail."""
+    db = request.app.state.db
+    now = utc_now_iso()
+    ip = get_client_ip(request)
+
+    with db.connection() as conn:
+        case_row = conn.execute(
+            "SELECT * FROM investigations WHERE case_id = ?", (case_id,)
+        ).fetchone()
+        if not case_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
+        _assert_case_access(conn, case_row, officer, request)
+
+        finding_row = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? AND finding_id = ?",
+            (case_id, finding_id),
+        ).fetchone()
+        if not finding_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found.")
+
+        raw_data = json.loads(finding_row["data_json"] or "{}")
+        prov = extract_provenance({**dict(finding_row), "data": raw_data})
+        prov["verified_by_officer_id"] = officer.officer_id
+        prov["verified_at"] = now
+        prov["verification_note"] = payload.verification_note.strip()
+        updated_data = {**strip_provenance(raw_data), "_provenance": prov}
+
+        conn.execute(
+            """
+            UPDATE osint_findings
+            SET verification_status = ?, data_json = ?
+            WHERE case_id = ? AND finding_id = ?
+            """,
+            (
+                payload.verification_status,
+                json.dumps(updated_data, sort_keys=True),
+                case_id,
+                finding_id,
+            ),
+        )
+        record_audit_event(
+            conn,
+            action="evidence.verification_updated",
+            actor_user_id=officer.id,
+            actor_officer_id=officer.officer_id,
+            actor_role=officer.role.value,
+            severity="info",
+            target_type="osint_finding",
+            target_id=finding_id,
+            ip_address=ip,
+            details={
+                "case_id": case_id,
+                "previous_status": finding_row["verification_status"],
+                "new_status": payload.verification_status,
+                "verification_note": payload.verification_note.strip(),
+                "evidence_sha256": prov["evidence_sha256"],
+            },
+        )
+        refreshed = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? AND finding_id = ?",
+            (case_id, finding_id),
+        ).fetchone()
+
+    return _normalize_finding_row(refreshed)
+
+
+@router.get("/{case_id}/timeline")
+def get_case_timeline(
+    case_id: str,
+    request: Request,
+    officer: OfficerProfile = Depends(require_approved_officer),
+) -> dict[str, Any]:
+    """Return a chronological investigation timeline merging case events, OSINT runs, findings, and exports."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        case_row = conn.execute(
+            "SELECT * FROM investigations WHERE case_id = ?", (case_id,)
+        ).fetchone()
+        if not case_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
+        _assert_case_access(conn, case_row, officer, request)
+
+        runs = conn.execute(
+            "SELECT * FROM osint_runs WHERE case_id = ? ORDER BY created_at ASC", (case_id,)
+        ).fetchall()
+        findings = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? ORDER BY collected_at ASC", (case_id,)
+        ).fetchall()
+        exports = conn.execute(
+            "SELECT * FROM export_logs WHERE case_id = ? ORDER BY exported_at ASC", (case_id,)
+        ).fetchall()
+        verifications = conn.execute(
+            """
+            SELECT * FROM audit_logs
+            WHERE action = 'evidence.verification_updated'
+            ORDER BY seq ASC
+            """
+        ).fetchall()
+
+    events: list[dict[str, Any]] = [
+        {
+            "timestamp": normalize_audit_timestamp(case_row["created_at"]),
+            "event_type": "case_opened",
+            "actor_officer_id": case_row["owner_officer_id"],
+            "title": f"Case {case_row['case_id']} opened ({case_row['case_reference']})",
+            "details": {
+                "identifier_type": case_row["identifier_type"],
+                "identifier_value": case_row["identifier_value"],
+                "lawful_purpose": case_row["lawful_purpose"],
+            },
+        }
+    ]
+    for r in runs:
+        events.append(
+            {
+                "timestamp": normalize_audit_timestamp(r["created_at"]),
+                "event_type": "osint_run",
+                "actor_officer_id": r["officer_id"],
+                "title": f"OSINT run {r['run_id']} ({r['status']}) on {r['identifier_value']}",
+                "details": {
+                    "run_id": r["run_id"],
+                    "modules": json.loads(r["modules_requested_json"]),
+                    "sources_consulted": json.loads(r["sources_consulted_json"]),
+                    "findings_count": r["findings_count"],
+                },
+            }
+        )
+    for f in findings:
+        nf = _normalize_finding_row(f)
+        events.append(
+            {
+                "timestamp": nf["collected_at"],
+                "event_type": "finding_collected",
+                "actor_officer_id": nf["officer_id"],
+                "title": f"{nf['source_name']} ({nf['data_status'].upper()})",
+                "details": {
+                    "finding_id": nf["finding_id"],
+                    "module": nf["module"],
+                    "category": nf["category"],
+                    "evidence_classification": nf["evidence_classification"],
+                    "evidence_sha256": nf["evidence_sha256"],
+                    "is_duplicate": nf["is_duplicate"],
+                },
+            }
+        )
+    for v in verifications:
+        det = json.loads(v["details_json"] or "{}")
+        if det.get("case_id") == case_id:
+            events.append(
+                {
+                    "timestamp": normalize_audit_timestamp(v["timestamp"]),
+                    "event_type": "evidence_verification",
+                    "actor_officer_id": v["actor_officer_id"],
+                    "title": f"Finding {v['target_id']} marked {det.get('new_status')}",
+                    "details": det,
+                }
+            )
+    for e in exports:
+        events.append(
+            {
+                "timestamp": normalize_audit_timestamp(e["exported_at"]),
+                "event_type": "report_exported",
+                "actor_officer_id": e["officer_id"],
+                "title": f"Case report exported ({str(e['export_format']).upper()})",
+                "details": {
+                    "export_id": e["export_id"],
+                    "export_format": e["export_format"],
+                    "sha256_hash": e["sha256_hash"],
+                },
+            }
+        )
+
+    events.sort(key=lambda item: item["timestamp"])
+    return {
+        "case_id": case_id,
+        "total_events": len(events),
+        "events": events,
+    }
+
+
+@router.get("/{case_id}/graph")
+def get_case_relationship_graph(
+    case_id: str,
+    request: Request,
+    officer: OfficerProfile = Depends(require_approved_officer),
+) -> dict[str, Any]:
+    """Return a normalized entity relationship graph derived from source-backed findings."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        case_row = conn.execute(
+            "SELECT * FROM investigations WHERE case_id = ?", (case_id,)
+        ).fetchone()
+        if not case_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
+        _assert_case_access(conn, case_row, officer, request)
+
+        findings = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? ORDER BY collected_at ASC",
+            (case_id,),
+        ).fetchall()
+
+    norm_findings = [_normalize_finding_row(f) for f in findings]
+    return build_case_relationship_graph(case_row=dict(case_row), findings=norm_findings)
 
 
 @router.post("/{case_id}/export")
@@ -228,40 +491,18 @@ def export_case_report(
             (case_id,),
         ).fetchall()
 
+        norm_runs = [_normalize_run_row(r) for r in runs]
+        norm_findings = [_normalize_finding_row(f) for f in findings]
+        contradictions = detect_contradictions(norm_findings)
+
         bundle = {
             "export_id": export_id,
             "generated_at": now,
             "exported_by_officer_id": officer.officer_id,
             "case": _row_to_case(case_row).model_dump(),
-            "runs": [
-                {
-                    "run_id": r["run_id"],
-                    "officer_id": r["officer_id"],
-                    "identifier_value": r["identifier_value"],
-                    "lawful_purpose": r["lawful_purpose"],
-                    "modules_requested": json.loads(r["modules_requested_json"]),
-                    "sources_consulted": json.loads(r["sources_consulted_json"]),
-                    "status": r["status"],
-                    "created_at": r["created_at"],
-                }
-                for r in runs
-            ],
-            "findings": [
-                {
-                    "finding_id": f["finding_id"],
-                    "module": f["module"],
-                    "category": f["category"],
-                    "source_name": f["source_name"],
-                    "source_url": f["source_url"],
-                    "collected_at": f["collected_at"],
-                    "data_status": f["data_status"],
-                    "confidence": f["confidence"],
-                    "verification_status": f["verification_status"],
-                    "summary": f["summary"],
-                    "data": json.loads(f["data_json"]),
-                }
-                for f in findings
-            ],
+            "runs": norm_runs,
+            "findings": norm_findings,
+            "contradictions": contradictions,
             "limitations_notice": (
                 "OSINT findings reflect publicly accessible sources at collection time and are "
                 "unverified unless explicitly marked verified by the investigating officer."
@@ -301,3 +542,91 @@ def export_case_report(
         "sha256_hash": sha256_hash,
         "bundle": bundle,
     }
+
+
+@router.post("/{case_id}/export/pdf")
+def export_case_report_pdf(
+    case_id: str,
+    request: Request,
+    officer: OfficerProfile = Depends(require_permission("reports:export")),
+) -> Response:
+    """Generate a SHA-256-hashed PDF case intelligence report and log the export."""
+    db = request.app.state.db
+    now = utc_now_iso()
+    export_id = f"EXP-{uuid.uuid4().hex[:12].upper()}"
+    ip = get_client_ip(request)
+    limitations_notice = (
+        "OSINT findings reflect publicly accessible sources at collection time and are "
+        "unverified unless explicitly marked verified by the investigating officer."
+    )
+
+    with db.connection() as conn:
+        case_row = conn.execute(
+            "SELECT * FROM investigations WHERE case_id = ?", (case_id,)
+        ).fetchone()
+        if not case_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
+        _assert_case_access(conn, case_row, officer, request)
+
+        runs = conn.execute(
+            "SELECT * FROM osint_runs WHERE case_id = ? ORDER BY created_at ASC",
+            (case_id,),
+        ).fetchall()
+        findings = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? ORDER BY collected_at ASC",
+            (case_id,),
+        ).fetchall()
+
+        norm_runs = [_normalize_run_row(r) for r in runs]
+        norm_findings = [_normalize_finding_row(f) for f in findings]
+        contradictions = detect_contradictions(norm_findings)
+        graph_summary = build_case_relationship_graph(case_row=dict(case_row), findings=norm_findings)
+
+        pdf_bytes = render_case_report_pdf(
+            export_id=export_id,
+            generated_at=now,
+            exported_by_officer_id=officer.officer_id or "",
+            case=_row_to_case(case_row).model_dump(),
+            runs=norm_runs,
+            findings=norm_findings,
+            contradictions=contradictions,
+            graph_summary=graph_summary,
+            limitations_notice=limitations_notice,
+        )
+        sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
+
+        conn.execute(
+            """
+            INSERT INTO export_logs (
+                export_id, case_id, officer_user_id, officer_id,
+                export_format, sha256_hash, ip_address, exported_at
+            ) VALUES (?, ?, ?, ?, 'pdf', ?, ?, ?)
+            """,
+            (export_id, case_id, officer.id, officer.officer_id, sha256_hash, ip, now),
+        )
+        record_audit_event(
+            conn,
+            action="report.exported",
+            actor_user_id=officer.id,
+            actor_officer_id=officer.officer_id,
+            actor_role=officer.role.value,
+            severity="warning",
+            target_type="investigation",
+            target_id=case_id,
+            ip_address=ip,
+            details={
+                "export_id": export_id,
+                "export_format": "pdf",
+                "sha256_hash": sha256_hash,
+            },
+        )
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{case_id}_{export_id}.pdf"',
+            "X-Export-ID": export_id,
+            "X-Report-SHA256": sha256_hash,
+        },
+    )

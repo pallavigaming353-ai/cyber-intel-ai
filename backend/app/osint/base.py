@@ -4,7 +4,10 @@ Guarantees:
 - Never fabricates intelligence results.
 - Strictly distinguishes `found`, `not_found` (negative finding), `unavailable`
   (provider outage/timeout/invalid response), `rate_limited`, and `not_configured`.
-- Every finding carries `source_name`, `source_url`, and UTC `collected_at`.
+- Every finding carries `source_name`, `source_url`, UTC `collected_at`,
+  integrity metadata (`evidence_sha256`), classification (`verified_fact` |
+  `indicator` | `hypothesis`), reliability tier, match reasoning, and
+  false-positive controls.
 """
 
 from __future__ import annotations
@@ -32,6 +35,11 @@ class OSINTFinding:
     verification_status: str = "unverified"
     collected_at: str = field(default_factory=utc_now_iso)
     data: dict[str, Any] = field(default_factory=dict)
+    evidence_sha256: str = ""
+    evidence_classification: str = "indicator"  # verified_fact | indicator | hypothesis
+    source_reliability: str = "D_unverified_open"
+    match_reasoning: str = ""
+    false_positive_warnings: list[str] = field(default_factory=list)
 
 
 class OSINTAdapter(ABC):
@@ -69,7 +77,7 @@ def safe_get_json(
       - "invalid_response" : HTTP 200 with corrupted/non-JSON body
       - "unavailable"      : Network outage, timeout, DNS failure, or 5xx/other error
     """
-    req_headers = {"User-Agent": "CyberIntelAI-OSINT/0.2 (Authorised-Lawful-OSINT)"}
+    req_headers = {"User-Agent": "CyberIntelAI-OSINT/0.3 (Authorised-Lawful-OSINT)"}
     if headers:
         req_headers.update(headers)
 
@@ -85,6 +93,9 @@ def safe_get_json(
     if resp.status_code == 429:
         return "rate_limited", None, "Upstream provider rate limit reached"
     if resp.status_code in (401, 403):
+        # Some public APIs (e.g. GitHub unauthenticated) return 403 with rate-limit headers
+        if resp.headers.get("x-ratelimit-remaining") == "0":
+            return "rate_limited", None, "Upstream provider rate limit reached (HTTP 403)"
         return "unavailable", None, f"Upstream authentication/access rejected (HTTP {resp.status_code})"
     if resp.status_code >= 500:
         return "unavailable", None, f"Upstream provider outage (HTTP {resp.status_code})"
@@ -97,6 +108,51 @@ def safe_get_json(
         return "invalid_response", None, "Upstream provider returned malformed non-JSON response"
 
     return "ok", data, None
+
+
+def safe_get_text(
+    http_client: httpx.Client,
+    url: str,
+    *,
+    headers: Optional[dict[str, str]] = None,
+    timeout: float = 8.0,
+    max_bytes: int = 65536,
+) -> tuple[str, Optional[dict[str, Any]], Optional[str]]:
+    """Perform a resilient HTTP GET for public web metadata (status, headers, bounded text).
+
+    Never bypasses authentication, CAPTCHAs, or paywalls.
+    """
+    req_headers = {"User-Agent": "CyberIntelAI-OSINT/0.3 (Authorised-Lawful-OSINT)"}
+    if headers:
+        req_headers.update(headers)
+
+    try:
+        resp = http_client.get(url, headers=req_headers, timeout=timeout)
+    except httpx.TimeoutException:
+        return "unavailable", None, "Provider request timed out"
+    except httpx.HTTPError as exc:
+        return "unavailable", None, f"Network/provider error: {exc.__class__.__name__}"
+
+    if resp.status_code == 404:
+        return "not_found", {"status_code": 404, "final_url": str(resp.url)}, None
+    if resp.status_code == 429:
+        return "rate_limited", None, "Upstream server rate limit reached"
+    if resp.status_code in (401, 403):
+        return "unavailable", None, f"Public access restricted (HTTP {resp.status_code})"
+    if resp.status_code >= 500:
+        return "unavailable", None, f"Upstream server error (HTTP {resp.status_code})"
+
+    body_text = (resp.text or "")[:max_bytes]
+    return (
+        "ok",
+        {
+            "status_code": resp.status_code,
+            "final_url": str(resp.url),
+            "headers": {k.lower(): v for k, v in resp.headers.items()},
+            "text": body_text,
+        },
+        None,
+    )
 
 
 def status_from_outcome(outcome: str) -> DataStatus:

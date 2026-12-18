@@ -45,7 +45,7 @@ class DeployReadinessTests(unittest.TestCase):
                 return httpx.Response(200, json=[{"id": 1, "issuer_name": "DigiCert", "name_value": "example.com"}])
             if "ipwho.is/" in url:
                 return httpx.Response(200, json={"success": True, "city": "Norwell", "country": "US", "connection": {"asn": 15133, "isp": "Edgecast"}})
-            if "rdap.arin.net/" in url:
+            if "rdap.org/ip/" in url or "rdap.arin.net/" in url:
                 return httpx.Response(200, json={"handle": "NET-93-184-216-0", "name": "EDGECAST"})
             if "abuseipdb.com" in url:
                 return httpx.Response(200, json={"data": {"abuseConfidenceScore": 0, "totalReports": 0}})

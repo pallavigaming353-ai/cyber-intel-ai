@@ -122,7 +122,7 @@ class DomainOSINTAdapter(OSINTAdapter):
         self, domain: str, http_client: httpx.Client, timeout: float
     ) -> OSINTFinding:
         base_url = "https://dns.google/resolve"
-        record_types = ["A", "AAAA", "MX", "NS", "TXT"]
+        record_types = ["A", "AAAA", "MX", "NS", "TXT", "CAA"]
         records: dict[str, list[str]] = {}
         any_nxdomain = False
         unavailable_errors: list[str] = []

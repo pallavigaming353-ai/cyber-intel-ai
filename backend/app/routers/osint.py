@@ -1,4 +1,4 @@
-"""Phase 3 OSINT Execution & Module Catalog API endpoints."""
+"""Phase 3 OSINT Execution, Intelligence Planning & Module Catalog API endpoints."""
 
 from __future__ import annotations
 
@@ -13,11 +13,17 @@ from app.database import utc_now_iso
 from app.models import (
     DataStatus,
     OSINTFindingRecord,
+    OSINTPlanRequest,
     OSINTRunResponse,
     OfficerProfile,
     RunOSINTRequest,
 )
 from app.osint.engine import RateLimitExceededError
+from app.osint.quality import (
+    detect_contradictions,
+    extract_provenance,
+    strip_provenance,
+)
 from app.rbac import get_client_ip, require_approved_officer, require_permission
 
 router = APIRouter(tags=["OSINT Intelligence Engine"])
@@ -30,6 +36,22 @@ def list_osint_modules(
 ) -> list[dict[str, Any]]:
     """Return available OSINT modules, live vs adapter-ready status, and compliance notices."""
     return request.app.state.osint_engine.list_modules()
+
+
+@router.post("/osint/plan")
+def plan_osint_collection(
+    payload: OSINTPlanRequest,
+    request: Request,
+    _officer: OfficerProfile = Depends(require_approved_officer),
+) -> dict[str, Any]:
+    """Validate an investigative target and produce an ordered lawful OSINT collection plan."""
+    try:
+        return request.app.state.osint_engine.plan(
+            target=payload.identifier_value,
+            identifier_type=payload.identifier_type.value if payload.identifier_type else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post("/investigations/{case_id}/osint/run", response_model=OSINTRunResponse)
@@ -115,7 +137,25 @@ def run_case_osint(
     run_status = "failed" if all_unavailable else ("partial" if any_unavailable else "completed")
 
     stored_findings: list[OSINTFindingRecord] = []
+    duplicate_count = 0
+    contradictions: list[dict[str, Any]] = []
+
     with db.connection() as conn:
+        # Load prior findings in this case for duplicate & contradiction detection
+        prior_rows = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? ORDER BY collected_at ASC",
+            (case_id,),
+        ).fetchall()
+        prior_hash_index: dict[tuple[str, str, str, str], str] = {}
+        all_case_findings_for_analysis: list[dict[str, Any]] = []
+        for pr in prior_rows:
+            pr_dict = dict(pr)
+            pr_dict["data"] = json.loads(pr["data_json"] or "{}")
+            prov = extract_provenance(pr_dict)
+            key = (pr["module"], pr["category"], pr["source_name"], prov["evidence_sha256"])
+            prior_hash_index.setdefault(key, pr["finding_id"])
+            all_case_findings_for_analysis.append(pr_dict)
+
         conn.execute(
             """
             INSERT INTO osint_runs (
@@ -142,6 +182,25 @@ def run_case_osint(
         )
         for f in findings:
             fid = f"FND-{uuid.uuid4().hex[:12].upper()}"
+            dup_key = (f.module, f.category, f.source_name, f.evidence_sha256)
+            dup_of = prior_hash_index.get(dup_key)
+            is_dup = dup_of is not None
+            if is_dup:
+                duplicate_count += 1
+            else:
+                prior_hash_index[dup_key] = fid
+
+            provenance_block = {
+                "evidence_sha256": f.evidence_sha256,
+                "evidence_classification": f.evidence_classification,
+                "source_reliability": f.source_reliability,
+                "match_reasoning": f.match_reasoning,
+                "false_positive_warnings": f.false_positive_warnings,
+                "is_duplicate": is_dup,
+                "duplicate_of_finding_id": dup_of,
+            }
+            persisted_data = {**strip_provenance(f.data), "_provenance": provenance_block}
+
             conn.execute(
                 """
                 INSERT INTO osint_findings (
@@ -164,27 +223,47 @@ def run_case_osint(
                     f.confidence,
                     f.verification_status,
                     f.summary,
-                    json.dumps(f.data, sort_keys=True),
+                    json.dumps(persisted_data, sort_keys=True),
                 ),
             )
-            stored_findings.append(
-                OSINTFindingRecord(
-                    finding_id=fid,
-                    run_id=run_id,
-                    case_id=case_id,
-                    officer_id=officer.officer_id or "",
-                    module=f.module,
-                    category=f.category,
-                    source_name=f.source_name,
-                    source_url=f.source_url,
-                    collected_at=f.collected_at,
-                    data_status=f.data_status,
-                    confidence=f.confidence,
-                    verification_status=f.verification_status,
-                    summary=f.summary,
-                    data=f.data,
-                )
+            record = OSINTFindingRecord(
+                finding_id=fid,
+                run_id=run_id,
+                case_id=case_id,
+                officer_id=officer.officer_id or "",
+                module=f.module,
+                category=f.category,
+                source_name=f.source_name,
+                source_url=f.source_url,
+                collected_at=f.collected_at,
+                data_status=f.data_status,
+                confidence=f.confidence,
+                verification_status=f.verification_status,
+                summary=f.summary,
+                data=strip_provenance(f.data),
+                evidence_sha256=f.evidence_sha256,
+                evidence_classification=f.evidence_classification,
+                source_reliability=f.source_reliability,
+                match_reasoning=f.match_reasoning,
+                false_positive_warnings=f.false_positive_warnings,
+                is_duplicate=is_dup,
+                duplicate_of_finding_id=dup_of,
             )
+            stored_findings.append(record)
+            all_case_findings_for_analysis.append(
+                {
+                    "finding_id": fid,
+                    "module": f.module,
+                    "category": f.category,
+                    "source_name": f.source_name,
+                    "source_url": f.source_url,
+                    "data_status": f.data_status.value,
+                    "summary": f.summary,
+                    "data": persisted_data,
+                }
+            )
+
+        contradictions = detect_contradictions(all_case_findings_for_analysis)
 
         conn.execute(
             "UPDATE investigations SET status = 'in_progress', updated_at = ? WHERE case_id = ?",
@@ -206,6 +285,8 @@ def run_case_osint(
                 "modules": mod_names,
                 "sources_consulted": sources_consulted,
                 "findings_count": len(findings),
+                "duplicate_findings": duplicate_count,
+                "contradictions_detected": len(contradictions),
                 "run_status": run_status,
                 "lawful_purpose": purpose,
             },
@@ -229,6 +310,12 @@ def run_case_osint(
                 },
             )
 
+    classification_counts = {"verified_fact": 0, "indicator": 0, "hypothesis": 0}
+    for sf in stored_findings:
+        classification_counts[sf.evidence_classification] = (
+            classification_counts.get(sf.evidence_classification, 0) + 1
+        )
+
     return OSINTRunResponse(
         run_id=run_id,
         case_id=case_id,
@@ -240,4 +327,10 @@ def run_case_osint(
         status=run_status,
         created_at=now,
         findings=stored_findings,
+        quality_summary={
+            "classification_counts": classification_counts,
+            "duplicate_findings_count": duplicate_count,
+            "contradictions_count": len(contradictions),
+            "contradictions": contradictions,
+        },
     )

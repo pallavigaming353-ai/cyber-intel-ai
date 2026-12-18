@@ -124,7 +124,7 @@ def _make_mock_transport(mode: str = "healthy") -> httpx.MockTransport:
                 },
             )
 
-        if "rdap.arin.net/registry/ip/" in url:
+        if "rdap.org/ip/" in url or "rdap.arin.net/registry/ip/" in url:
             return httpx.Response(
                 200,
                 json={
