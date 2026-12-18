@@ -39,6 +39,8 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:sessions:revoke",
         "admin:audit:read",
         "admin:audit:verify",
+        "admin:security:read",
+        "admin:exports:read",
         "investigations:read_all",
         "investigations:create",
         "osint:run",
@@ -53,6 +55,8 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:sessions:revoke",
         "admin:audit:read",
         "admin:audit:verify",
+        "admin:security:read",
+        "admin:exports:read",
         "investigations:read_all",
     ],
     Role.SENIOR_OFFICER: [
@@ -75,6 +79,8 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:officers:read",
         "admin:audit:read",
         "admin:audit:verify",
+        "admin:security:read",
+        "admin:exports:read",
         "investigations:read_all",
     ],
 }
@@ -183,7 +189,7 @@ class SuspendOfficerRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Phase 1 Investigation Scaffold Schemas
+# Investigations & Phase 3 OSINT Schemas
 # ---------------------------------------------------------------------------
 
 class IdentifierType(str, Enum):
@@ -194,6 +200,25 @@ class IdentifierType(str, Enum):
     DOMAIN = "domain"
     IP_ADDRESS = "ip_address"
     OTHER = "other"
+
+
+class OSINTModuleName(str, Enum):
+    DOMAIN = "domain"
+    IP = "ip"
+    EMAIL = "email"
+    PHONE = "phone"
+    USERNAME = "username"
+    SOCIAL = "social"
+    WEB = "web"
+    THREAT = "threat"
+
+
+class DataStatus(str, Enum):
+    FOUND = "found"
+    NOT_FOUND = "not_found"
+    UNAVAILABLE = "unavailable"
+    RATE_LIMITED = "rate_limited"
+    NOT_CONFIGURED = "not_configured"
 
 
 class CreateInvestigationRequest(BaseModel):
@@ -216,6 +241,51 @@ class InvestigationRecord(BaseModel):
     owner_user_id: str
     owner_officer_id: str
     created_at: str
+
+
+class RunOSINTRequest(BaseModel):
+    modules: list[OSINTModuleName] = Field(..., min_length=1, max_length=8)
+    identifier_value: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="Optional override identifier; defaults to the case's primary identifier.",
+    )
+    search_purpose: Optional[str] = Field(
+        default=None,
+        min_length=5,
+        max_length=500,
+        description="Optional specific justification for this search; defaults to case lawful_purpose.",
+    )
+
+
+class OSINTFindingRecord(BaseModel):
+    finding_id: str
+    run_id: str
+    case_id: str
+    officer_id: str
+    module: str
+    category: str
+    source_name: str
+    source_url: str
+    collected_at: str
+    data_status: DataStatus
+    confidence: str
+    verification_status: str
+    summary: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class OSINTRunResponse(BaseModel):
+    run_id: str
+    case_id: str
+    officer_id: str
+    identifier_value: str
+    lawful_purpose: str
+    modules_requested: list[str]
+    sources_consulted: list[str]
+    status: str
+    created_at: str
+    findings: list[OSINTFindingRecord]
 
 
 class AuditVerifyResponse(BaseModel):

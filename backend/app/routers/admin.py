@@ -1,8 +1,24 @@
-"""Admin Control Panel APIs: overview, officer approval & ID issuance, RBAC, session revocation, and tamper-evident audit logs."""
+"""Complete Phase 2 Admin Control Panel APIs.
+
+Provides:
+  1. Overview dashboard (officers, approvals, searches total/today, exports, security alerts)
+  2. Officer management & unique Officer ID search
+  3. Registration approval & rejection
+  4. Department & role management
+  5. Complete investigation monitoring
+  6. Officer-wise search history
+  7. Case-wise investigation history
+  8. Security alerts & suspicious activity monitoring
+  9. Report download & export activity logs
+ 10. Account suspension & immediate session revocation
+ 11. Tamper-evident audit log viewer & SHA-256 chain verification
+ 12. Admin activity history
+"""
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -31,8 +47,10 @@ def admin_overview(
     request: Request,
     _admin: OfficerProfile = Depends(require_permission("admin:overview")),
 ) -> dict[str, Any]:
-    """Return real-time operational and security metrics for the Admin Dashboard."""
+    """Return real-time operational, OSINT search, export, and security metrics."""
     db = request.app.state.db
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
     with db.connection() as conn:
         counts = conn.execute(
             """
@@ -46,6 +64,12 @@ def admin_overview(
             """
         ).fetchone()
         inv_count = conn.execute("SELECT COUNT(*) AS c FROM investigations").fetchone()["c"]
+        searches_total = conn.execute("SELECT COUNT(*) AS c FROM osint_runs").fetchone()["c"]
+        searches_today = conn.execute(
+            "SELECT COUNT(*) AS c FROM osint_runs WHERE created_at LIKE ?",
+            (f"{today_prefix}%",),
+        ).fetchone()["c"]
+        exports_total = conn.execute("SELECT COUNT(*) AS c FROM export_logs").fetchone()["c"]
         active_sessions = conn.execute(
             "SELECT COUNT(*) AS c FROM sessions WHERE revoked_at IS NULL"
         ).fetchone()["c"]
@@ -57,7 +81,7 @@ def admin_overview(
             SELECT seq, event_id, timestamp, actor_officer_id, actor_role, action, severity, target_type, target_id
             FROM audit_logs
             ORDER BY seq DESC
-            LIMIT 10
+            LIMIT 12
             """
         ).fetchall()
 
@@ -68,6 +92,9 @@ def admin_overview(
         "suspended_accounts": int(counts["suspended_accounts"] or 0),
         "rejected_accounts": int(counts["rejected_accounts"] or 0),
         "total_investigations": int(inv_count),
+        "searches_performed": int(searches_total),
+        "searches_today": int(searches_today),
+        "total_exports": int(exports_total),
         "active_sessions": int(active_sessions),
         "security_alerts": int(security_alerts),
         "recent_activity": [dict(r) for r in recent_activity],
@@ -105,6 +132,213 @@ def list_officers(
             tuple(params),
         ).fetchall()
     return [row_to_officer_profile(r) for r in rows]
+
+
+@router.get("/officers/{user_id}/history")
+def get_officer_search_history(
+    user_id: str,
+    request: Request,
+    _admin: OfficerProfile = Depends(require_permission("admin:officers:read")),
+) -> dict[str, Any]:
+    """Return complete officer-wise investigation, OSINT search, and export history."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        off_row = conn.execute("SELECT * FROM officers WHERE id = ?", (user_id,)).fetchone()
+        if not off_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Officer not found.")
+
+        cases = conn.execute(
+            "SELECT * FROM investigations WHERE owner_user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+        runs = conn.execute(
+            "SELECT * FROM osint_runs WHERE officer_user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        ).fetchall()
+        exports = conn.execute(
+            "SELECT * FROM export_logs WHERE officer_user_id = ? ORDER BY exported_at DESC",
+            (user_id,),
+        ).fetchall()
+
+    return {
+        "officer": row_to_officer_profile(off_row).model_dump(),
+        "cases": [dict(c) for c in cases],
+        "osint_searches": [
+            {
+                **dict(r),
+                "modules_requested": json.loads(r["modules_requested_json"]),
+                "sources_consulted": json.loads(r["sources_consulted_json"]),
+            }
+            for r in runs
+        ],
+        "exports": [dict(e) for e in exports],
+    }
+
+
+@router.get("/investigations")
+def monitor_all_investigations(
+    request: Request,
+    officer_id: Optional[str] = Query(default=None),
+    case_id: Optional[str] = Query(default=None),
+    identifier_type: Optional[str] = Query(default=None),
+    _admin: OfficerProfile = Depends(require_permission("investigations:read_all")),
+) -> list[dict[str, Any]]:
+    """Complete investigation monitoring across all officers, cases, OSINT runs, and exports."""
+    db = request.app.state.db
+    clauses = []
+    params: list[Any] = []
+    if officer_id:
+        clauses.append("i.owner_officer_id LIKE ?")
+        params.append(f"%{officer_id.strip()}%")
+    if case_id:
+        clauses.append("i.case_id LIKE ?")
+        params.append(f"%{case_id.strip()}%")
+    if identifier_type:
+        clauses.append("i.identifier_type = ?")
+        params.append(identifier_type.strip())
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with db.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                i.*,
+                o.full_name AS officer_name,
+                o.department AS officer_department,
+                (SELECT COUNT(*) FROM osint_runs r WHERE r.case_id = i.case_id) AS search_runs_count,
+                (SELECT COUNT(*) FROM osint_findings f WHERE f.case_id = i.case_id) AS findings_count,
+                (SELECT COUNT(*) FROM export_logs e WHERE e.case_id = i.case_id) AS exports_count,
+                (SELECT MAX(r.created_at) FROM osint_runs r WHERE r.case_id = i.case_id) AS last_search_at
+            FROM investigations i
+            JOIN officers o ON o.id = i.owner_user_id
+            {where_sql}
+            ORDER BY i.updated_at DESC
+            """,
+            tuple(params),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/cases/{case_id}/history")
+def get_case_investigation_history(
+    case_id: str,
+    request: Request,
+    _admin: OfficerProfile = Depends(require_permission("investigations:read_all")),
+) -> dict[str, Any]:
+    """Return full case-wise chronological history: searches, sources, findings, exports, and audit events."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        case_row = conn.execute(
+            """
+            SELECT i.*, o.full_name AS officer_name, o.department AS officer_department
+            FROM investigations i
+            JOIN officers o ON o.id = i.owner_user_id
+            WHERE i.case_id = ?
+            """,
+            (case_id,),
+        ).fetchone()
+        if not case_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
+
+        runs = conn.execute(
+            "SELECT * FROM osint_runs WHERE case_id = ? ORDER BY created_at ASC",
+            (case_id,),
+        ).fetchall()
+        findings = conn.execute(
+            "SELECT * FROM osint_findings WHERE case_id = ? ORDER BY collected_at ASC",
+            (case_id,),
+        ).fetchall()
+        exports = conn.execute(
+            "SELECT * FROM export_logs WHERE case_id = ? ORDER BY exported_at ASC",
+            (case_id,),
+        ).fetchall()
+        audit_events = conn.execute(
+            "SELECT * FROM audit_logs WHERE target_id = ? ORDER BY seq ASC",
+            (case_id,),
+        ).fetchall()
+
+    return {
+        "case": dict(case_row),
+        "osint_runs": [
+            {
+                **dict(r),
+                "modules_requested": json.loads(r["modules_requested_json"]),
+                "sources_consulted": json.loads(r["sources_consulted_json"]),
+            }
+            for r in runs
+        ],
+        "findings": [{**dict(f), "data": json.loads(f["data_json"])} for f in findings],
+        "exports": [dict(e) for e in exports],
+        "audit_events": [
+            {**dict(a), "details": json.loads(a["details_json"])}
+            for a in audit_events
+        ],
+    }
+
+
+@router.get("/security-alerts")
+def get_security_alerts(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=500),
+    _admin: OfficerProfile = Depends(require_permission("admin:security:read")),
+) -> list[dict[str, Any]]:
+    """Return security alerts and suspicious activity events (failed logins, unauthorized access, burst searches, role changes)."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM audit_logs
+            WHERE severity IN ('security_alert', 'warning')
+            ORDER BY seq DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [{**dict(r), "details": json.loads(r["details_json"])} for r in rows]
+
+
+@router.get("/exports")
+def get_export_activity_logs(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=500),
+    _admin: OfficerProfile = Depends(require_permission("admin:exports:read")),
+) -> list[dict[str, Any]]:
+    """Return report download and export activity logs."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT e.*, o.full_name AS officer_name, i.title AS case_title
+            FROM export_logs e
+            JOIN officers o ON o.id = e.officer_user_id
+            JOIN investigations i ON i.case_id = e.case_id
+            ORDER BY e.exported_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/activity")
+def get_admin_activity_history(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=500),
+    _admin: OfficerProfile = Depends(require_permission("admin:audit:read")),
+) -> list[dict[str, Any]]:
+    """Dedicated history of all administrative actions (approvals, rejections, role changes, suspensions, revocations)."""
+    db = request.app.state.db
+    with db.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM audit_logs
+            WHERE action LIKE 'admin.%' OR action LIKE 'system.%'
+            ORDER BY seq DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [{**dict(r), "details": json.loads(r["details_json"])} for r in rows]
 
 
 @router.post("/officers/{user_id}/approve", response_model=OfficerProfile)
@@ -309,6 +543,7 @@ def update_officer_role(
                 "target_officer_id": target["officer_id"],
                 "old_role": old_role,
                 "new_role": payload.role.value,
+                "department": payload.department,
                 "reason": payload.reason.strip(),
             },
         )

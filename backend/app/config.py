@@ -46,6 +46,23 @@ class Settings:
     rate_limit_auth_per_minute: int = field(
         default_factory=lambda: int(os.getenv("RATE_LIMIT_AUTH_PER_MINUTE", "30"))
     )
+    # Phase 2 & 3 OSINT Rate Limiting & Suspicious Burst Thresholds
+    osint_rate_limit_per_minute: int = field(
+        default_factory=lambda: int(os.getenv("OSINT_RATE_LIMIT_PER_MINUTE", "15"))
+    )
+    osint_burst_alert_threshold: int = field(
+        default_factory=lambda: int(os.getenv("OSINT_BURST_ALERT_THRESHOLD", "5"))
+    )
+    osint_http_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("OSINT_HTTP_TIMEOUT_SECONDS", "8.0"))
+    )
+    # Server-side ONLY OSINT API Keys (NEVER exposed to frontend)
+    abuseipdb_api_key: str = field(default_factory=lambda: os.getenv("ABUSEIPDB_API_KEY", ""))
+    hibp_api_key: str = field(default_factory=lambda: os.getenv("HIBP_API_KEY", ""))
+    virustotal_api_key: str = field(default_factory=lambda: os.getenv("VIRUSTOTAL_API_KEY", ""))
+    otx_api_key: str = field(default_factory=lambda: os.getenv("OTX_API_KEY", ""))
+    google_cse_api_key: str = field(default_factory=lambda: os.getenv("GOOGLE_CSE_API_KEY", ""))
+    google_cse_cx: str = field(default_factory=lambda: os.getenv("GOOGLE_CSE_CX", ""))
 
 
 def get_settings() -> Settings:

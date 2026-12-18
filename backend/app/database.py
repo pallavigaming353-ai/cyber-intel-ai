@@ -1,7 +1,8 @@
-"""Database initialization, schema triggers, and atomic Officer ID generation.
+"""Database initialization, schema triggers, and atomic Officer/Case ID generation.
 
 Uses SQLite for local development and automated testing, mirroring the exact
-constraints and triggers defined in migrations/001_phase1_foundation.sql for PostgreSQL.
+constraints and triggers defined in migrations/001_phase1_foundation.sql and
+migrations/002_phase2_phase3_osint_and_monitoring.sql for PostgreSQL.
 """
 
 from __future__ import annotations
@@ -145,6 +146,66 @@ CREATE TABLE IF NOT EXISTS investigations (
 
 CREATE INDEX IF NOT EXISTS idx_investigations_owner ON investigations(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_investigations_case_id ON investigations(case_id);
+
+-- Phase 2 & Phase 3 Tables
+CREATE TABLE IF NOT EXISTS osint_runs (
+    run_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    officer_user_id TEXT NOT NULL REFERENCES officers(id),
+    officer_id TEXT NOT NULL,
+    identifier_type TEXT NOT NULL,
+    identifier_value TEXT NOT NULL,
+    lawful_purpose TEXT NOT NULL,
+    modules_requested_json TEXT NOT NULL DEFAULT '[]',
+    sources_consulted_json TEXT NOT NULL DEFAULT '[]',
+    findings_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('completed', 'partial', 'failed')),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_osint_runs_case ON osint_runs(case_id);
+CREATE INDEX IF NOT EXISTS idx_osint_runs_officer ON osint_runs(officer_user_id);
+CREATE INDEX IF NOT EXISTS idx_osint_runs_officer_id ON osint_runs(officer_id);
+
+CREATE TABLE IF NOT EXISTS osint_findings (
+    finding_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES osint_runs(run_id) ON DELETE CASCADE,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    officer_id TEXT NOT NULL,
+    module TEXT NOT NULL,
+    category TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    data_status TEXT NOT NULL CHECK (
+        data_status IN ('found', 'not_found', 'unavailable', 'rate_limited', 'not_configured')
+    ),
+    confidence TEXT NOT NULL DEFAULT 'unverified' CHECK (
+        confidence IN ('high', 'medium', 'low', 'informational', 'unverified')
+    ),
+    verification_status TEXT NOT NULL DEFAULT 'unverified' CHECK (
+        verification_status IN ('unverified', 'verified', 'rejected')
+    ),
+    summary TEXT NOT NULL,
+    data_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_osint_findings_run ON osint_findings(run_id);
+CREATE INDEX IF NOT EXISTS idx_osint_findings_case ON osint_findings(case_id);
+
+CREATE TABLE IF NOT EXISTS export_logs (
+    export_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    officer_user_id TEXT NOT NULL REFERENCES officers(id),
+    officer_id TEXT NOT NULL,
+    export_format TEXT NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    ip_address TEXT,
+    exported_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_export_logs_case ON export_logs(case_id);
+CREATE INDEX IF NOT EXISTS idx_export_logs_officer ON export_logs(officer_user_id);
 """
 
 
@@ -158,7 +219,6 @@ class Database:
         self._db_path = self._resolve_sqlite_path(database_url)
         if self._db_path != ":memory:":
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        # Keep one shared connection for :memory: databases
         self._memory_conn: sqlite3.Connection | None = None
         if self._db_path == ":memory:":
             self._memory_conn = self._open_connection()
@@ -170,8 +230,8 @@ class Database:
         if url == "sqlite:///:memory:":
             return ":memory:"
         raise ValueError(
-            "Phase 1 local runner supports sqlite:/// URLs. "
-            "For PostgreSQL, apply backend/migrations/001_phase1_foundation.sql and use psycopg."
+            "Local runner supports sqlite:/// URLs. "
+            "For PostgreSQL, apply backend/migrations/001 & 002 SQL files and use psycopg."
         )
 
     def _open_connection(self) -> sqlite3.Connection:
@@ -204,7 +264,6 @@ class Database:
             conn.executescript(SQLITE_SCHEMA_SQL)
 
     def generate_next_officer_id(self, conn: sqlite3.Connection) -> str:
-        """Collision-resistant atomic sequential Officer ID (e.g. CIA-OFF-2026-000001)."""
         year = datetime.now(timezone.utc).year
         conn.execute(
             "INSERT INTO officer_id_counters (year, last_seq) VALUES (?, 1) "
@@ -218,7 +277,6 @@ class Database:
         return f"{self.officer_id_prefix}-{year}-{seq:06d}"
 
     def generate_next_case_id(self, conn: sqlite3.Connection) -> str:
-        """Collision-resistant atomic sequential Case ID (e.g. CIA-CASE-2026-000001)."""
         year = datetime.now(timezone.utc).year
         conn.execute(
             "INSERT INTO case_id_counters (year, last_seq) VALUES (?, 1) "
@@ -232,7 +290,6 @@ class Database:
         return f"CIA-CASE-{year}-{seq:06d}"
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
-        """Create initial Super Admin if no Super Admin exists yet."""
         with self.connection() as conn:
             existing = conn.execute(
                 "SELECT id FROM officers WHERE role = ? LIMIT 1",
