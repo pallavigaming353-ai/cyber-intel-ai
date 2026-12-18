@@ -1,4 +1,4 @@
-"""CYBER INTEL AI — FastAPI Application Entrypoint (Phases 1–3)."""
+"""CYBER INTEL AI — FastAPI Application Entrypoint (Phases 1–3 + Live System Test + PostgreSQL)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from app.audit import record_audit_event
 from app.config import Settings, get_settings
 from app.database import Database
 from app.osint.engine import OSINTOrchestrator
-from app.routers import admin, auth, investigations, osint
+from app.routers import admin, auth, investigations, osint, system_test
 from app.security import GoogleVerifierFn, verify_google_id_token
 
 
@@ -40,13 +40,13 @@ def create_app(
                 severity="info",
                 target_type="officer",
                 target_id=bootstrapped["id"],
-                details={"email": bootstrapped["email"]},
+                details={"email": bootstrapped["email"], "must_rotate_password": True},
             )
 
     app = FastAPI(
         title=cfg.app_name,
         description="One Platform. Multiple Intelligence Sources. Smarter Investigations.",
-        version="0.3.0-phase2-phase3",
+        version="0.3.5-deploy-ready",
     )
     app.state.settings = cfg
     app.state.db = db
@@ -91,13 +91,16 @@ def create_app(
     app.include_router(admin.router, prefix=cfg.api_prefix)
     app.include_router(investigations.router, prefix=cfg.api_prefix)
     app.include_router(osint.router, prefix=cfg.api_prefix)
+    app.include_router(system_test.router, prefix=cfg.api_prefix)
 
     @app.get(f"{cfg.api_prefix}/health", tags=["System"])
     def health() -> dict[str, str]:
         return {
             "status": "ok",
             "service": cfg.app_name,
-            "phase": "3-admin-and-osint",
+            "environment": cfg.app_env,
+            "database_dialect": db.dialect,
+            "phase": "3-deploy-ready",
         }
 
     ui_index = Path(__file__).resolve().parent / "static" / "index.html"
