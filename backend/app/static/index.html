@@ -99,6 +99,7 @@
       <div class="nav-item active" onclick="showPanel('panel-home', this)">Dashboard</div>
       <div class="nav-item" onclick="showPanel('panel-cases', this)">Investigation Cases</div>
       <div class="nav-item" onclick="showPanel('panel-osint', this)">Live OSINT Engine <span class="badge ok">LIVE</span></div>
+            <div class="nav-item" onclick="showPanel('panel-intel-engine', this)">Intelligence Engine <span class="badge ok">MULTI-TOOL</span></div>
       <div id="hq-nav" class="hidden">
         <div class="nav-section">HQ Administration</div>
         <div class="nav-item" onclick="showPanel('panel-hq-cells', this)">Cyber Cell Directory</div>
@@ -151,6 +152,81 @@
         <h3 style="color:var(--warn);margin-bottom:6px">Account Pending Administrative Verification</h3>
         <p style="font-size:0.88rem;color:var(--muted)">Intelligence modules remain locked until an Administrator verifies your credentials and issues your permanent Officer ID.</p>
       </div>
+
+            <!-- ADVANCED INTELLIGENCE ENGINE (MULTI-TOOL ORCHESTRATION, CORRELATION & KG) -->
+      <section id="panel-intel-engine" class="hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <h3>Advanced Intelligence Engine — Multi-Tool Orchestration</h3>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="loadIntelWorkersHealth()">Refresh Engine Health</button>
+          </div>
+          <p style="font-size:0.82rem;color:var(--muted);margin-bottom:12px">
+            Orchestrates internal OSINT, Threat Intelligence Platforms (IntelOwl, OpenCTI, MISP), and isolated Recon Workers (Subfinder, BBOT, strictly authorised Nuclei). Every run issues an automatic Search ID (<code>CIA-OSINT-YYYY-NNNNNN</code>) without requiring a Case ID.
+          </p>
+          <form onsubmit="handleIntelInvestigate(event)" style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;align-items:end">
+            <div><label>Target Identifier (Domain, IP, URL, File Hash, Email, Phone, Username, Profile URL)</label><input id="intel-target" required placeholder="example.com or 44d88612fea8a8f36de82e1278abb02f" /></div>
+            <div>
+              <label>Identifier Type</label>
+              <select id="intel-type">
+                <option value="">Auto-detect</option>
+                <option value="domain">Domain</option>
+                <option value="ip">IP Address</option>
+                <option value="url">URL</option>
+                <option value="file_hash">File Hash (MD5/SHA1/SHA256)</option>
+                <option value="email">Email</option>
+                <option value="phone">Phone</option>
+                <option value="username">Username</option>
+                <option value="profile_url">Public Profile URL</option>
+              </select>
+            </div>
+            <div>
+              <label>Execution Mode</label>
+              <select id="intel-mode">
+                <option value="passive">Passive (Default)</option>
+                <option value="authorised_active">Authorised Active (Requires Approval)</option>
+              </select>
+            </div>
+            <div><label>Case ID (Optional)</label><input id="intel-case-id" placeholder="Optional CIA-CASE-..." /></div>
+            <div style="grid-column:1/-1;display:flex;gap:10px">
+              <button class="btn btn-ghost" type="button" onclick="handleIntelPlan()">Preview Execution Plan</button>
+              <button class="btn" type="submit">Run Orchestrated Investigation</button>
+              <button class="btn btn-ghost" type="button" onclick="loadIntelGraph()">Refresh Knowledge Graph</button>
+            </div>
+          </form>
+          <div id="intel-msg" class="alert hidden"></div>
+        </div>
+
+        <div id="intel-plan-card" class="card hidden">
+          <h3 style="margin-bottom:8px">Execution Plan & Module States</h3>
+          <div id="intel-plan-summary" style="font-size:0.84rem;color:var(--muted);margin-bottom:8px"></div>
+          <table><thead><tr><th>Tool / Adapter</th><th>Worker Type</th><th>Status</th><th>Findings</th><th>Latency</th><th>Detail</th></tr></thead><tbody id="intel-tasks-body"></tbody></table>
+        </div>
+
+        <div id="intel-report-card" class="card hidden">
+          <h3 style="margin-bottom:8px">Evidence-Backed Investigative Report</h3>
+          <div id="intel-report-summary" style="font-size:0.86rem;margin-bottom:10px"></div>
+          <div id="intel-report-counts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px"></div>
+          <div id="intel-contradictions-box" style="margin-bottom:10px"></div>
+          <h4 style="margin:10px 0 6px;font-size:0.86rem">Normalized Evidence (Common Evidence Schema)</h4>
+          <table><thead><tr><th>Evidence ID</th><th>Source Tool</th><th>Observed Entity</th><th>Classification</th><th>Confidence</th><th>Summary</th></tr></thead><tbody id="intel-evidence-body"></tbody></table>
+          <h4 style="margin:12px 0 6px;font-size:0.86rem">Investigative Timeline</h4>
+          <div id="intel-timeline-body" style="font-size:0.82rem;color:var(--muted)"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-bottom:8px">Cyber Cell Knowledge Graph & Worker Health</h3>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div>
+              <h4 style="font-size:0.84rem;margin-bottom:6px">Cell-Isolated Entities & Relationships</h4>
+              <div id="intel-kg-summary" style="font-size:0.82rem;color:var(--muted)">Click "Refresh Knowledge Graph" to inspect your Cyber Cell graph.</div>
+            </div>
+            <div>
+              <h4 style="font-size:0.84rem;margin-bottom:6px">Priority 0 / Priority 1 Engine Health</h4>
+              <table><thead><tr><th>Service</th><th>Status</th><th>Detail</th></tr></thead><tbody id="intel-health-body"></tbody></table>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- HOME -->
       <section id="panel-home">
@@ -464,7 +540,91 @@
         });
         token = res.access_token;
         localStorage.setItem('cia_token', token);
-        await loadSession();
+        await 
+    async function loadIntelWorkersHealth() {
+      try {
+        const res = await apiFetch('/intel/workers/health');
+        document.getElementById('intel-health-body').innerHTML = (res.workers || []).map(w => `
+          <tr><td><strong>${w.service}</strong></td>
+          <td><span class="badge ${w.status === 'healthy' ? 'ok' : (w.status === 'not_configured' ? 'warn' : 'danger')}">${w.status}</span></td>
+          <td style="font-size:0.78rem;color:var(--muted)">${w.detail || ''}</td></tr>`).join('');
+      } catch (err) { console.warn(err); }
+    }
+    async function loadIntelGraph() {
+      try {
+        const g = await apiFetch('/intel/graph');
+        const relHtml = (g.relationships || []).slice(0, 12).map(r =>
+          `<div>• <code>${r.relationship_type}</code> [${r.verification_status}, conf=${r.confidence_score}] (evidence <code>${r.originating_evidence_id}</code>)</div>`
+        ).join('') || '<div>No persisted relationships in this Cyber Cell yet.</div>';
+        document.getElementById('intel-kg-summary').innerHTML =
+          `<p><strong>Cell Scope:</strong> <code>${g.cyber_cell_id || 'HQ'}</code> | <strong>Entities:</strong> ${g.entities_count} | <strong>Relationships:</strong> ${g.relationships_count}</p>${relHtml}`;
+      } catch (err) { console.warn(err); }
+    }
+    async function handleIntelPlan() {
+      try {
+        const payload = {
+          target_value: document.getElementById('intel-target').value.trim(),
+          identifier_type: document.getElementById('intel-type').value || null,
+          execution_mode: document.getElementById('intel-mode').value
+        };
+        const res = await apiFetch('/intel/plan', { method: 'POST', body: JSON.stringify(payload) });
+        document.getElementById('intel-plan-card').classList.remove('hidden');
+        document.getElementById('intel-plan-summary').innerHTML =
+          `Target Type: <strong>${res.target_type}</strong> | Masked: <code>${res.masked_target}</code> | Mode: <strong>${res.execution_mode}</strong>`;
+        document.getElementById('intel-tasks-body').innerHTML = (res.planned_tasks || []).map(t =>
+          `<tr><td><strong>${t.tool}</strong></td><td>${t.worker_type}</td><td><span class="badge">planned</span></td><td>—</td><td>—</td><td>${t.mode}</td></tr>`
+        ).join('');
+      } catch (err) { showMsg('intel-msg', err.message, false); }
+    }
+    async function handleIntelInvestigate(e) {
+      e.preventDefault();
+      showMsg('intel-msg', 'Running multi-tool intelligence orchestration...', true);
+      try {
+        const payload = {
+          target_value: document.getElementById('intel-target').value.trim(),
+          identifier_type: document.getElementById('intel-type').value || null,
+          execution_mode: document.getElementById('intel-mode').value,
+          case_id: document.getElementById('intel-case-id').value.trim() || null
+        };
+        const res = await apiFetch('/intel/investigate', { method: 'POST', body: JSON.stringify(payload) });
+        showMsg('intel-msg', `Job ${res.job_id} (${res.status.toUpperCase()}) recorded under Search ID ${res.search_id}.`, true);
+        document.getElementById('intel-plan-card').classList.remove('hidden');
+        document.getElementById('intel-plan-summary').innerHTML =
+          `Job: <code>${res.job_id}</code> | Search ID: <code>${res.search_id}</code> | Officer: <code>${res.officer_id}</code> | Cell: <code>${res.cyber_cell_id || 'HQ'}</code>`;
+        document.getElementById('intel-tasks-body').innerHTML = (res.tasks || []).map(t => `
+          <tr><td><strong>${t.tool_name}</strong></td><td>${t.worker_type}</td>
+          <td><span class="badge ${t.status === 'completed' ? 'ok' : (t.status === 'not_configured' ? 'warn' : 'danger')}">${t.status}</span></td>
+          <td>${t.findings_count}</td><td>${t.duration_ms} ms</td><td style="font-size:0.78rem;color:var(--muted)">${t.error_message || 'OK'}</td></tr>`).join('');
+
+        const rep = res.report || {};
+        document.getElementById('intel-report-card').classList.remove('hidden');
+        document.getElementById('intel-report-summary').innerHTML =
+          `<p>${rep.executive_summary || ''}</p><p style="font-size:0.76rem;color:var(--muted);margin-top:4px">Report SHA-256: <code>${rep.integrity_sha256 || ''}</code></p>`;
+        const c = rep.counts || {};
+        document.getElementById('intel-report-counts').innerHTML = [
+          ['Verified Facts', c.verified_facts || 0],
+          ['Corroborated', c.corroborated_indicators || 0],
+          ['Unverified', c.unverified_indicators || 0],
+          ['Hypotheses', c.analytical_hypotheses || 0],
+          ['Contradictions', c.contradictory_evidence || 0],
+          ['Relationships', c.relationships || 0],
+        ].map(([l, v]) => `<div class="card" style="padding:10px;margin:0"><div class="kpi-label">${l}</div><div class="kpi-val" style="font-size:1.1rem">${v}</div></div>`).join('');
+
+        document.getElementById('intel-contradictions-box').innerHTML = (res.contradictions || []).length
+          ? `<div class="alert err"><strong>Contradictions Detected:</strong><br>${res.contradictions.map(x => `• ${x.description}`).join('<br>')}</div>`
+          : '';
+        document.getElementById('intel-evidence-body').innerHTML = (res.evidence || []).map(ev => `
+          <tr><td><code>${ev.evidence_id}</code></td><td>${ev.source_tool}</td><td><code>${ev.observed_entity_type}:${ev.observed_entity_value}</code></td>
+          <td><span class="badge ${ev.classification === 'contradictory_evidence' ? 'danger' : (ev.classification === 'corroborated_indicator' || ev.classification === 'verified_fact' ? 'ok' : 'warn')}">${ev.classification}</span></td>
+          <td>${ev.confidence_score} (${ev.verification_status})</td><td style="font-size:0.8rem">${ev.finding_summary}</td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">No evidence items collected.</td></tr>';
+        document.getElementById('intel-timeline-body').innerHTML = (rep.timeline || []).map(t =>
+          `<div><code>${t.timestamp}</code> — <strong>${t.source_tool}</strong> [<code>${t.evidence_id}</code>]: ${t.summary}</div>`
+        ).join('') || '<div>No timeline entries.</div>';
+        loadIntelGraph();
+      } catch (err) { showMsg('intel-msg', err.message, false); }
+    }
+
+    loadSession();
       } catch (err) { showMsg('auth-msg', err.message, false); }
     }
     async function handleRegister(e) {
@@ -540,6 +700,7 @@
       if (id === 'panel-hq-cells') loadHqCells();
       if (id === 'panel-hq-inspections') { loadHqCells(); loadHqInspections(); }
       if (id === 'panel-cell-admin') loadCellDashboard();
+      if (id === 'panel-intel-engine') { loadIntelWorkersHealth(); loadIntelGraph(); }
       if (id === 'panel-admin-overview') loadAdminOverview();
       if (id === 'panel-officers') loadOfficers();
       if (id === 'panel-monitoring') loadMonitoring();

@@ -1,4 +1,4 @@
-"""CYBER INTEL AI — FastAPI Application Entrypoint (Phases 1–3 + Live System Test + PostgreSQL)."""
+"""CYBER INTEL AI — FastAPI Application Entrypoint (Phases 1–4 + Advanced Intelligence Engine)."""
 
 from __future__ import annotations
 
@@ -15,8 +15,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.audit import record_audit_event
 from app.config import Settings, get_settings
 from app.database import Database
+from app.intel.orchestrator import IntelligenceOrchestrator
 from app.osint.engine import OSINTOrchestrator
-from app.routers import admin, auth, investigations, org_governance, osint, system_test
+from app.routers import admin, auth, intelligence, investigations, org_governance, osint, system_test
 from app.security import GoogleVerifierFn, verify_google_id_token
 
 
@@ -24,6 +25,8 @@ def create_app(
     settings: Optional[Settings] = None,
     google_verifier: Optional[GoogleVerifierFn] = None,
     osint_http_client_factory: Optional[Callable[[], httpx.Client]] = None,
+    worker_http_client_factory: Optional[Callable[[], httpx.Client]] = None,
+    intel_dns_resolver: Optional[Callable[[str, int], list[str]]] = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     db = Database(cfg.database_url, officer_id_prefix=cfg.officer_id_prefix)
@@ -46,13 +49,20 @@ def create_app(
     app = FastAPI(
         title=cfg.app_name,
         description="One Platform. Multiple Intelligence Sources. Smarter Investigations.",
-        version="0.3.5-deploy-ready",
+        version="0.4.0-intelligence-engine",
     )
     app.state.settings = cfg
     app.state.db = db
     app.state.google_verifier = google_verifier or verify_google_id_token
     app.state.osint_engine = OSINTOrchestrator(
         cfg, http_client_factory=osint_http_client_factory
+    )
+    app.state.intel_orchestrator = IntelligenceOrchestrator(
+        cfg,
+        db,
+        app.state.osint_engine,
+        worker_http_client_factory=worker_http_client_factory,
+        dns_resolver=intel_dns_resolver,
     )
 
     app.add_middleware(
@@ -92,6 +102,7 @@ def create_app(
     app.include_router(investigations.router, prefix=cfg.api_prefix)
     app.include_router(osint.router, prefix=cfg.api_prefix)
     app.include_router(org_governance.router, prefix=cfg.api_prefix)
+    app.include_router(intelligence.router, prefix=cfg.api_prefix)
     app.include_router(system_test.router, prefix=cfg.api_prefix)
 
     @app.get(f"{cfg.api_prefix}/health", tags=["System"])
@@ -101,7 +112,7 @@ def create_app(
             "service": cfg.app_name,
             "environment": cfg.app_env,
             "database_dialect": db.dialect,
-            "phase": "3-deploy-ready",
+            "phase": "4-intelligence-engine",
         }
 
     ui_index = Path(__file__).resolve().parent / "static" / "index.html"
