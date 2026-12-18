@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -17,9 +16,19 @@ from app.security import JWTError, decode_access_token
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def row_to_officer_profile(row: sqlite3.Row) -> OfficerProfile:
+def _row_val(row: Any, key: str, default: Any = None) -> Any:
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return default
+
+
+def row_to_officer_profile(row: Any) -> OfficerProfile:
+    created = _row_val(row, "created_at")
+    approved_at = _row_val(row, "approved_at")
+    last_login = _row_val(row, "last_login_at")
     return OfficerProfile(
-        id=row["id"],
+        id=str(row["id"]),
         officer_id=row["officer_id"],
         full_name=row["full_name"],
         email=row["email"],
@@ -30,14 +39,16 @@ def row_to_officer_profile(row: sqlite3.Row) -> OfficerProfile:
         department=row["department"],
         designation=row["designation"],
         jurisdiction=row["jurisdiction"],
+        cyber_cell_id=_row_val(row, "cyber_cell_id"),
         permissions=json.loads(row["permissions_json"] or "[]"),
         account_status=AccountStatus(row["account_status"]),
         approval_status=ApprovalStatus(row["approval_status"]),
         approved_by=row["approved_by"],
-        approved_at=row["approved_at"],
+        approved_at=approved_at.isoformat() if isinstance(approved_at, datetime) else approved_at,
         rejection_reason=row["rejection_reason"],
-        created_at=row["created_at"],
-        last_login_at=row["last_login_at"],
+        must_rotate_password=bool(_row_val(row, "must_rotate_password", False)),
+        created_at=created.isoformat() if isinstance(created, datetime) else str(created),
+        last_login_at=last_login.isoformat() if isinstance(last_login, datetime) else last_login,
     )
 
 
@@ -88,7 +99,10 @@ def get_current_officer(
                 detail="Session has been revoked or expired. Please sign in again.",
             )
 
-        exp_dt = datetime.fromisoformat(session["expires_at"])
+        raw_exp = session["expires_at"]
+        exp_dt = raw_exp if isinstance(raw_exp, datetime) else datetime.fromisoformat(str(raw_exp))
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
         if exp_dt < datetime.now(timezone.utc):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -113,7 +127,6 @@ def require_approved_officer(
     request: Request,
     officer: OfficerProfile = Depends(get_current_officer),
 ) -> OfficerProfile:
-    """Enforce that only Admin-approved officers with an assigned Officer ID can access intelligence features."""
     if officer.account_status != AccountStatus.APPROVED or not officer.officer_id:
         db = request.app.state.db
         with db.connection() as conn:

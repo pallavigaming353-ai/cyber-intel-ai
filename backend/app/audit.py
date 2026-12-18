@@ -4,13 +4,31 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.database import Database, utc_now_iso
 
 GENESIS_HASH = "0" * 64
+# Fixed 64-bit signed advisory lock key serializing PostgreSQL audit chain appends
+# across concurrent transactions and PgBouncer transaction-pooled connections.
+AUDIT_CHAIN_ADVISORY_LOCK_KEY = 682745190312456789
+
+
+def normalize_audit_timestamp(value: Any) -> str:
+    """Canonicalize an audit timestamp to UTC ISO-8601 string matching utc_now_iso().
+
+    SQLite stores timestamps as TEXT strings, whereas PostgreSQL TIMESTAMPTZ columns
+    are deserialized by psycopg v3 into timezone-aware ``datetime`` objects.
+    Normalizing ``datetime`` values to UTC ISO-8601 reproduces the exact string hashed
+    at insertion time without stripping sub-second precision (so any timestamp
+    tampering is still detected).
+    """
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    return str(value)
 
 
 def _compute_entry_hash(
@@ -31,7 +49,7 @@ def _compute_entry_hash(
     canonical = json.dumps(
         {
             "event_id": event_id,
-            "timestamp": timestamp,
+            "timestamp": normalize_audit_timestamp(timestamp),
             "actor_user_id": actor_user_id,
             "actor_officer_id": actor_officer_id,
             "actor_role": actor_role,
@@ -50,7 +68,7 @@ def _compute_entry_hash(
 
 
 def record_audit_event(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     action: str,
     actor_user_id: Optional[str] = None,
@@ -62,7 +80,19 @@ def record_audit_event(
     ip_address: Optional[str] = None,
     details: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Append a hash-chained audit record inside the caller's transaction."""
+    """Append a hash-chained audit record inside the caller's transaction.
+
+    On PostgreSQL, acquires a transaction-scoped advisory lock before reading the
+    latest ``entry_hash`` so concurrent transactions cannot fork the SHA-256 chain.
+    The lock is re-entrant within the same transaction and automatically released
+    on COMMIT or ROLLBACK.
+    """
+    if getattr(conn, "dialect", "sqlite") == "postgresql":
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(?)",
+            (AUDIT_CHAIN_ADVISORY_LOCK_KEY,),
+        )
+
     last_row = conn.execute(
         "SELECT entry_hash FROM audit_logs ORDER BY seq DESC LIMIT 1"
     ).fetchone()
@@ -129,7 +159,7 @@ def verify_audit_chain(db: Database) -> dict[str, Any]:
             }
         recomputed = _compute_entry_hash(
             event_id=row["event_id"],
-            timestamp=row["timestamp"],
+            timestamp=normalize_audit_timestamp(row["timestamp"]),
             actor_user_id=row["actor_user_id"],
             actor_officer_id=row["actor_officer_id"],
             actor_role=row["actor_role"],

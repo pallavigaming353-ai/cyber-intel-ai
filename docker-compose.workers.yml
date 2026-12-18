@@ -1,0 +1,104 @@
+# ==============================================================================
+# CYBER INTEL AI — Isolated Linux Worker Stack (Separate Worker Host Deployment)
+#
+# Deploy on a dedicated Linux worker VM / private subnet — NEVER inside the
+# public Render web service container.
+# ==============================================================================
+
+services:
+  subfinder-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: cia-subfinder-worker
+    environment:
+      WORKER_ROLE: subfinder
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?Set WORKER_SHARED_SECRET}
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    networks:
+      - cia_internal_workers
+    ports:
+      - "127.0.0.1:8101:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  bbot-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: cia-bbot-worker
+    environment:
+      WORKER_ROLE: bbot
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?Set WORKER_SHARED_SECRET}
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1024M
+    networks:
+      - cia_internal_workers
+    ports:
+      - "127.0.0.1:8102:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  nuclei-active-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: cia-nuclei-active-worker
+    profiles:
+      - active-assessment
+    environment:
+      WORKER_ROLE: nuclei
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?Set WORKER_SHARED_SECRET}
+      ACTIVE_SCAN_APPROVED_TEMPLATES: ${ACTIVE_SCAN_APPROVED_TEMPLATES:-http/technologies,http/misconfiguration,ssl,dns}
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1024M
+    networks:
+      - cia_internal_workers
+    ports:
+      - "127.0.0.1:8103:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  cia_internal_workers:
+    driver: bridge

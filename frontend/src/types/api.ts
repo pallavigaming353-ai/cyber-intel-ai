@@ -7,6 +7,13 @@ export type Role =
 
 export type AccountStatus = "pending" | "approved" | "rejected" | "suspended";
 
+export type DataStatus =
+  | "found"
+  | "not_found"
+  | "unavailable"
+  | "rate_limited"
+  | "not_configured";
+
 export interface OfficerProfile {
   id: string;
   officer_id: string | null;
@@ -48,4 +55,34 @@ export interface InvestigationRecord {
   owner_user_id: string;
   owner_officer_id: string;
   created_at: string;
+}
+
+export interface OSINTFindingRecord {
+  finding_id: string;
+  run_id: string;
+  case_id: string;
+  officer_id: string;
+  module: string;
+  category: string;
+  source_name: string;
+  source_url: string;
+  collected_at: string;
+  data_status: DataStatus;
+  confidence: string;
+  verification_status: string;
+  summary: string;
+  data: Record<string, unknown>;
+}
+
+export interface OSINTRunResponse {
+  run_id: string;
+  case_id: string;
+  officer_id: string;
+  identifier_value: string;
+  lawful_purpose: string;
+  modules_requested: string[];
+  sources_consulted: string[];
+  status: "completed" | "partial" | "failed";
+  created_at: string;
+  findings: OSINTFindingRecord[];
 }
