@@ -47,9 +47,90 @@ class CorrelationResult:
     relationships: list[CorrelatedRelationship]
 
 
+_UPSTREAM_ALIASES: dict[str, str] = {
+    "crt": "crtsh",
+    "crt.sh": "crtsh",
+    "crtsh": "crtsh",
+    "certspotter": "certspotter",
+    "virustotal": "virustotal",
+    "virustotal_v3_get_observable": "virustotal",
+    "vt": "virustotal",
+    "shodan": "shodan",
+    "abuseipdb": "abuseipdb",
+    "urlscan": "urlscan",
+    "urlscanio": "urlscan",
+    "otx": "otx",
+    "alienvault": "otx",
+    "alienvault_otx": "otx",
+    "greynoise": "greynoise",
+    "hackertarget": "hackertarget",
+    "wayback": "wayback",
+    "waybackmachine": "wayback",
+    "rdap": "rdap",
+    "whois": "whois",
+    "dns": "dns",
+    "dns_resolve": "dns",
+}
+
+
+def _normalize_upstream_token(raw: str) -> Optional[str]:
+    tok = (raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not tok:
+        return None
+    if tok in _UPSTREAM_ALIASES:
+        return _UPSTREAM_ALIASES[tok]
+    for prefix, canonical in (
+        ("virustotal", "virustotal"),
+        ("crtsh", "crtsh"),
+        ("crt_sh", "crtsh"),
+        ("shodan", "shodan"),
+        ("abuseipdb", "abuseipdb"),
+        ("urlscan", "urlscan"),
+        ("alienvault", "otx"),
+        ("greynoise", "greynoise"),
+        ("hackertarget", "hackertarget"),
+    ):
+        if tok.startswith(prefix):
+            return canonical
+    return None
+
+
 def _source_family(source_tool: str) -> str:
-    """Group sub-modules under their independent upstream platform/provider."""
+    """Group sub-modules under their platform/provider."""
     return (source_tool or "unknown").split(":")[0].strip().lower()
+
+
+def _independent_origin_units(ev: NormalizedEvidenceRecord) -> set[str]:
+    """Identify canonical underlying upstream data origin(s) for an evidence record.
+
+    Prevents corroboration inflation when two different wrappers (e.g. `osint:domain:crtsh`,
+    `subfinder` citing `crtsh`, or `bbot:crt`) relay the exact same upstream provider.
+    """
+    origins: set[str] = set()
+    meta = ev.metadata or {}
+
+    # 1. Inspect explicit passive_sources / analyzer / bbot_module / upstream_source metadata
+    for src in (meta.get("passive_sources") or []):
+        norm = _normalize_upstream_token(str(src))
+        if norm:
+            origins.add(f"upstream:{norm}")
+    for key in ("bbot_module", "analyzer", "upstream_source", "provider"):
+        val = meta.get(key)
+        if val:
+            norm = _normalize_upstream_token(str(val))
+            if norm:
+                origins.add(f"upstream:{norm}")
+
+    # 2. Inspect source_tool segments (e.g. osint:domain:crtsh -> upstream:crtsh)
+    parts = [p.strip().lower() for p in (ev.source_tool or "").split(":") if p.strip()]
+    for seg in parts[1:]:
+        norm = _normalize_upstream_token(seg)
+        if norm:
+            origins.add(f"upstream:{norm}")
+
+    if origins:
+        return origins
+    return {f"platform:{_source_family(ev.source_tool)}"}
 
 
 def _extract_verdict(ev: NormalizedEvidenceRecord) -> Optional[str]:
@@ -118,6 +199,14 @@ def correlate_evidence(
     contradictions: list[dict[str, Any]] = []
 
     for (etype, eval_norm), group in by_entity.items():
+        # Collapse identical raw_reference_hash copies across wrappers before counting origins
+        unique_by_raw_hash: dict[str, NormalizedEvidenceRecord] = {}
+        for e in group:
+            unique_by_raw_hash.setdefault(e.raw_reference_hash, e)
+        origin_units: set[str] = set()
+        for e in unique_by_raw_hash.values():
+            origin_units.update(_independent_origin_units(e))
+        independent_origins = sorted(origin_units)
         families = sorted({_source_family(e.source_tool) for e in group})
         verdicts: dict[str, set[str]] = defaultdict(set)
         countries: dict[str, set[str]] = defaultdict(set)
@@ -194,8 +283,8 @@ def correlate_evidence(
                 e.classification = "contradictory_evidence"
                 e.false_positive_risk = "high"
                 e.confidence_score = min(e.confidence_score, 0.45)
-        elif len(families) >= 2:
-            # Independent corroboration across >=2 source families
+        elif len(independent_origins) >= 2:
+            # Independent corroboration across >=2 truly distinct upstream origins
             is_identity_overlap = etype in IDENTITY_OVERLAP_TYPES and target_type in IDENTITY_OVERLAP_TYPES
             for e in group:
                 if is_identity_overlap:
@@ -207,13 +296,17 @@ def correlate_evidence(
                     if e.classification != "verified_fact":
                         e.classification = "corroborated_indicator"
                         e.verification_status = "corroborated"
-                    e.confidence_score = min(0.95, round(max(e.confidence_score, 0.72) + 0.08 * (len(families) - 1), 3))
+                    e.confidence_score = min(
+                        0.95,
+                        round(max(e.confidence_score, 0.72) + 0.08 * (len(independent_origins) - 1), 3),
+                    )
                     e.false_positive_risk = "low"
             corroborated_entities.append(
                 {
                     "entity_type": etype,
                     "entity_value": eval_norm,
                     "supporting_source_families": families,
+                    "independent_origins": independent_origins,
                     "evidence_ids": [e.evidence_id for e in group],
                     "identity_guardrail_applied": is_identity_overlap,
                 }

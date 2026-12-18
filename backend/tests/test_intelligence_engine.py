@@ -199,11 +199,13 @@ def _make_full_mock_worker_transport(
         if "/v1/subfinder/enumerate" in url:
             if timeout_subfinder:
                 raise httpx.ReadTimeout("Subfinder worker timed out")
+            assert "authorization" not in request.headers
             assert verify_worker_signature(
                 "worker-super-secret",
                 request.headers.get("x-cia-timestamp", ""),
                 request.headers.get("x-cia-signature", ""),
                 request.content,
+                nonce=request.headers.get("x-cia-nonce", ""),
             )
             return httpx.Response(
                 200,
@@ -219,11 +221,13 @@ def _make_full_mock_worker_transport(
         if "/v1/bbot/scan" in url:
             if fail_bbot_status is not None:
                 return httpx.Response(fail_bbot_status, json={"detail": "upstream error"})
+            assert "authorization" not in request.headers
             assert verify_worker_signature(
                 "worker-super-secret",
                 request.headers.get("x-cia-timestamp", ""),
                 request.headers.get("x-cia-signature", ""),
                 request.content,
+                nonce=request.headers.get("x-cia-nonce", ""),
             )
             return httpx.Response(
                 200,
@@ -237,11 +241,13 @@ def _make_full_mock_worker_transport(
             )
 
         if "/v1/nuclei/assess" in url:
+            assert "authorization" not in request.headers
             assert verify_worker_signature(
                 "worker-super-secret",
                 request.headers.get("x-cia-timestamp", ""),
                 request.headers.get("x-cia-signature", ""),
                 request.content,
+                nonce=request.headers.get("x-cia-nonce", ""),
             )
             body = json.loads(request.content.decode("utf-8"))
             assert body["restrict_local_network_access"] is True
@@ -466,7 +472,9 @@ class AdvancedIntelligenceEngineTests(unittest.TestCase):
             stix = client.get("/api/v1/intel/graph/stix?entity_value=example.com", headers=sa_headers)
             self.assertEqual(stix.status_code, 200)
             self.assertEqual(stix.json()["type"], "bundle")
-            self.assertEqual(stix.json()["spec_version"], "2.1")
+            self.assertNotIn("spec_version", stix.json())
+            self.assertNotIn("created", stix.json())
+            self.assertTrue(all(o.get("spec_version") == "2.1" for o in stix.json()["objects"]))
 
     def test_honest_not_configured_when_external_engines_unset(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -703,6 +711,378 @@ class AdvancedIntelligenceEngineTests(unittest.TestCase):
             self.assertEqual(kg.status_code, 200)
             self.assertGreaterEqual(kg.json()["entities_count"], 2)
 
+
+
+    def test_audit_fix_01_hq_inspection_scope_audit_log_and_cancel_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = self._build_client(tmp, configure_engines=True)
+            sa_headers = self._login(client, "superadmin@cyberintel.gov.in", "SuperStrongTestPassword!2026")
+
+            c1 = client.post(
+                "/api/v1/hq/cells",
+                headers=sa_headers,
+                json={"cell_id": "CELL-AUDIT-01", "cell_name": "Audit Cyber Cell", "jurisdiction": "Audit District"},
+            )
+            cell_id = c1.json()["cell_id"]
+            hq_headers, _ = self._register_and_approve(
+                client, sa_headers, full_name="HQ Auditor", email="hq_audit@cyber.gov.in",
+                password="HqPassword!2026", role="hq_admin", cyber_cell_id=None,
+            )
+            ca_headers, _ = self._register_and_approve(
+                client, sa_headers, full_name="Cell Admin", email="ca_audit@cyber.gov.in",
+                password="CellAPassword!2026", role="cell_admin", cyber_cell_id=cell_id,
+            )
+            off_headers, _ = self._register_and_approve(
+                client, sa_headers, full_name="Cell Officer", email="off_audit@cyber.gov.in",
+                password="OffAPassword!2026", role="investigating_officer", cyber_cell_id=cell_id,
+            )
+
+            j1 = client.post(
+                "/api/v1/intel/investigate",
+                headers=off_headers,
+                json={"target_value": "example.com", "modules": ["intelowl"]},
+            ).json()
+            j2 = client.post(
+                "/api/v1/intel/investigate",
+                headers=off_headers,
+                json={"target_value": "example.com", "modules": ["misp"]},
+            ).json()
+
+            # HQ requests inspection scoped ONLY to j1's search_id
+            req = client.post(
+                "/api/v1/hq/inspection-requests",
+                headers=hq_headers,
+                json={
+                    "target_cell_id": cell_id,
+                    "purpose_category": "compliance_review",
+                    "reason": "Scoped audit of single Search ID",
+                    "scope_type": "search_ids",
+                    "search_ids": [j1["search_id"]],
+                    "requested_duration_hours": 4,
+                },
+            )
+            self.assertEqual(req.status_code, 201, req.text)
+            req_id = req.json()["request_id"]
+            self.assertEqual(
+                client.post(
+                    f"/api/v1/cell/inspection-requests/{req_id}/approve",
+                    headers=ca_headers,
+                    json={"decision_note": "Approved for single search"},
+                ).status_code,
+                200,
+            )
+
+            # In-scope j1 allowed + recorded in hq_inspection_access_logs
+            self.assertEqual(client.get(f"/api/v1/intel/jobs/{j1['job_id']}", headers=hq_headers).status_code, 200)
+            with client.app.state.db.connection() as conn:
+                logs = conn.execute(
+                    "SELECT * FROM hq_inspection_access_logs WHERE request_id = ?", (req_id,)
+                ).fetchall()
+                self.assertEqual(len(logs), 1)
+                self.assertIn(j1["search_id"], logs[0]["search_ids_json"])
+
+            # Out-of-scope j2 in SAME cell MUST be blocked (403)
+            self.assertEqual(client.get(f"/api/v1/intel/jobs/{j2['job_id']}", headers=hq_headers).status_code, 403)
+
+            # Read-only HQ inspector MUST be blocked from cancelling even in-scope Cell job (403)
+            self.assertEqual(
+                client.post(f"/api/v1/intel/jobs/{j1['job_id']}/cancel", headers=hq_headers).status_code,
+                403,
+            )
+
+            # Revoking the inspection immediately revokes access to j1
+            self.assertEqual(
+                client.post(
+                    f"/api/v1/cell/inspection-requests/{req_id}/revoke",
+                    headers=ca_headers,
+                    json={"reason": "Audit concluded"},
+                ).status_code,
+                200,
+            )
+            self.assertEqual(client.get(f"/api/v1/intel/jobs/{j1['job_id']}", headers=hq_headers).status_code, 403)
+
+    def test_audit_fix_02_default_dns_ssrf_check_and_worker_hardening(self):
+        from unittest.mock import patch
+        from app.intel.workers import validate_external_target_not_private
+        from app.osint.base import SSRFBlockedError
+
+        # Live default DNS check (dns_resolver=None) must block domains resolving to private/loopback/metadata IPs
+        for bad_ip in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fc00::1"):
+            with patch("app.intel.workers.resolve_host_ips", return_value=[bad_ip]):
+                with self.assertRaises(SSRFBlockedError):
+                    validate_external_target_not_private("domain", "public-looking.example")
+
+        # Worker-side hardening: CLI flag injection, private IP blocking, and nonce replay prevention
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from workers import tool_worker
+
+        os.environ["WORKER_SHARED_SECRET"] = "audit-worker-secret"
+        tool_worker._SEEN_NONCES.clear()
+        w_client = TestClient(tool_worker.app)
+
+        def signed_headers(body_bytes: bytes, nonce: str) -> dict[str, str]:
+            ts = str(int(time.time()))
+            sig = compute_worker_signature("audit-worker-secret", ts, body_bytes, nonce=nonce)
+            return {
+                "Content-Type": "application/json",
+                "X-CIA-Timestamp": ts,
+                "X-CIA-Nonce": nonce,
+                "X-CIA-Signature": sig,
+            }
+
+        # 1. CLI flag injection rejected (400)
+        flag_body = json.dumps({"domain": "-config=/etc/passwd"}).encode("utf-8")
+        r_flag = w_client.post(
+            "/v1/subfinder/enumerate",
+            content=flag_body,
+            headers=signed_headers(flag_body, "nonce_flag_test_0001"),
+        )
+        self.assertEqual(r_flag.status_code, 400)
+
+        # 2. Private IP target rejected on worker side (403)
+        priv_body = json.dumps({"target": "169.254.169.254"}).encode("utf-8")
+        r_priv = w_client.post(
+            "/v1/bbot/scan",
+            content=priv_body,
+            headers=signed_headers(priv_body, "nonce_priv_test_0002"),
+        )
+        self.assertEqual(r_priv.status_code, 403)
+
+        # 3. Replayed nonce within 300s window rejected (401)
+        replay_body = json.dumps({"domain": "-invalid"}).encode("utf-8")
+        hdrs = signed_headers(replay_body, "nonce_replay_test_0003")
+        r_first = w_client.post("/v1/subfinder/enumerate", content=replay_body, headers=hdrs)
+        self.assertEqual(r_first.status_code, 400)  # Signature accepted, target rejected
+        r_replay = w_client.post("/v1/subfinder/enumerate", content=replay_body, headers=hdrs)
+        self.assertEqual(r_replay.status_code, 401)
+
+    def test_audit_fix_03_duplicate_upstream_origin_not_counted_as_independent_corroboration(self):
+        # Repeated copies of crtsh via osint:domain:crtsh, subfinder (crtsh), and bbot:crt
+        e1 = NormalizedEvidenceRecord(
+            evidence_id="EVID-DUP1", search_id="CIA-OSINT-2026-000101", case_id=None,
+            cyber_cell_id="CELL-1", officer_id="OFF-1",
+            source_tool="osint:domain:crtsh", source_type="passive_osint", source_url="https://crt.sh",
+            target_identifier="ex***om", target_type="domain",
+            observed_entity_type="subdomain", observed_entity_value="dup.example.com",
+            finding_summary="crt.sh observed dup.example.com",
+            raw_reference_hash=compute_raw_reference_hash({"s": 1}),
+            collected_at="2026-12-18T10:00:00+00:00", event_timestamp=None,
+            confidence_score=0.55, verification_status="unverified",
+            classification="unverified_indicator", false_positive_risk="medium",
+            metadata={"upstream_source": "crtsh"},
+        )
+        e2 = NormalizedEvidenceRecord(
+            evidence_id="EVID-DUP2", search_id="CIA-OSINT-2026-000101", case_id=None,
+            cyber_cell_id="CELL-1", officer_id="OFF-1",
+            source_tool="subfinder:passive", source_type="passive_recon_worker", source_url="worker://subfinder",
+            target_identifier="ex***om", target_type="domain",
+            observed_entity_type="subdomain", observed_entity_value="dup.example.com",
+            finding_summary="subfinder observed dup.example.com via crtsh",
+            raw_reference_hash=compute_raw_reference_hash({"s": 2}),
+            collected_at="2026-12-18T10:00:01+00:00", event_timestamp=None,
+            confidence_score=0.55, verification_status="unverified",
+            classification="unverified_indicator", false_positive_risk="medium",
+            metadata={"passive_sources": ["crtsh"]},
+        )
+        e3 = NormalizedEvidenceRecord(
+            evidence_id="EVID-DUP3", search_id="CIA-OSINT-2026-000101", case_id=None,
+            cyber_cell_id="CELL-1", officer_id="OFF-1",
+            source_tool="bbot:crt", source_type="passive_recon_worker", source_url="worker://bbot",
+            target_identifier="ex***om", target_type="domain",
+            observed_entity_type="subdomain", observed_entity_value="dup.example.com",
+            finding_summary="bbot crt observed dup.example.com",
+            raw_reference_hash=compute_raw_reference_hash({"s": 3}),
+            collected_at="2026-12-18T10:00:02+00:00", event_timestamp=None,
+            confidence_score=0.55, verification_status="unverified",
+            classification="unverified_indicator", false_positive_risk="medium",
+            metadata={"bbot_module": "crt"},
+        )
+        res_same = correlate_evidence(target_type="domain", target_value="example.com", evidence_items=[e1, e2, e3])
+        self.assertEqual(len(res_same.corroborated_entities), 0)
+
+        # Adding a truly independent origin (opencti:stix2) MUST corroborate
+        e4 = NormalizedEvidenceRecord(
+            evidence_id="EVID-IND4", search_id="CIA-OSINT-2026-000101", case_id=None,
+            cyber_cell_id="CELL-1", officer_id="OFF-1",
+            source_tool="opencti:stix2", source_type="threat_intel_platform", source_url="https://opencti.local",
+            target_identifier="ex***om", target_type="domain",
+            observed_entity_type="subdomain", observed_entity_value="dup.example.com",
+            finding_summary="OpenCTI observed dup.example.com",
+            raw_reference_hash=compute_raw_reference_hash({"s": 4}),
+            collected_at="2026-12-18T10:00:03+00:00", event_timestamp=None,
+            confidence_score=0.70, verification_status="unverified",
+            classification="unverified_indicator", false_positive_risk="medium",
+            metadata={},
+        )
+        res_ind = correlate_evidence(target_type="domain", target_value="example.com", evidence_items=[e1, e2, e4])
+        self.assertEqual(len(res_ind.corroborated_entities), 1)
+        self.assertEqual(
+            set(res_ind.corroborated_entities[0]["independent_origins"]),
+            {"upstream:crtsh", "platform:opencti"},
+        )
+
+    def test_audit_fix_04_stix_2_1_bundle_spec_compliance(self):
+        from app.intel.correlation import CorrelatedRelationship
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = self._build_client(tmp, configure_engines=True)
+            sa_headers = self._login(client, "superadmin@cyberintel.gov.in", "SuperStrongTestPassword!2026")
+            seed_inv = client.post(
+                "/api/v1/intel/investigate",
+                headers=sa_headers,
+                json={"target_value": "2606:2800:220:1:248:1893:25c8:1946", "modules": ["opencti"]},
+            ).json()
+            real_ev_id = seed_inv["evidence"][0]["evidence_id"]
+            kg = client.app.state.intel_orchestrator.kg
+
+            sha256_val = "a" * 64
+            evs = [
+                NormalizedEvidenceRecord(
+                    evidence_id="EVID-STIX1", search_id="CIA-OSINT-2026-000201", case_id=None,
+                    cyber_cell_id=None, officer_id="HQ-1", source_tool="opencti:stix2",
+                    source_type="threat_intel_platform", source_url="https://opencti.local",
+                    target_identifier="26***46", target_type="ip",
+                    observed_entity_type="ip", observed_entity_value="2606:2800:220:1:248:1893:25c8:1946",
+                    finding_summary="IPv6 observable", raw_reference_hash=compute_raw_reference_hash({"v": 1}),
+                    collected_at="2026-12-18T10:00:00+00:00", event_timestamp=None,
+                    confidence_score=0.80, verification_status="corroborated",
+                    classification="corroborated_indicator", false_positive_risk="low",
+                ),
+                NormalizedEvidenceRecord(
+                    evidence_id="EVID-STIX2", search_id="CIA-OSINT-2026-000201", case_id=None,
+                    cyber_cell_id=None, officer_id="HQ-1", source_tool="misp:attributes",
+                    source_type="threat_intel_platform", source_url="https://misp.local",
+                    target_identifier="aa***aa", target_type="file_hash",
+                    observed_entity_type="file_hash", observed_entity_value=sha256_val,
+                    finding_summary="SHA256 observable", raw_reference_hash=compute_raw_reference_hash({"v": 2}),
+                    collected_at="2026-12-18T10:00:01+00:00", event_timestamp=None,
+                    confidence_score=0.82, verification_status="corroborated",
+                    classification="corroborated_indicator", false_positive_risk="low",
+                ),
+                NormalizedEvidenceRecord(
+                    evidence_id="EVID-STIX3", search_id="CIA-OSINT-2026-000201", case_id=None,
+                    cyber_cell_id=None, officer_id="HQ-1", source_tool="osint:username",
+                    source_type="passive_osint", source_url="https://example.com",
+                    target_identifier="al***99", target_type="username",
+                    observed_entity_type="username", observed_entity_value="alias_99",
+                    finding_summary="Username observable", raw_reference_hash=compute_raw_reference_hash({"v": 3}),
+                    collected_at="2026-12-18T10:00:02+00:00", event_timestamp=None,
+                    confidence_score=0.50, verification_status="unverified",
+                    classification="unverified_indicator", false_positive_risk="medium",
+                ),
+            ]
+            rel = CorrelatedRelationship(
+                source_entity_type="ip",
+                source_entity_value="2606:2800:220:1:248:1893:25c8:1946",
+                target_entity_type="file_hash",
+                target_entity_value=sha256_val,
+                relationship_type="observed_associated_with",
+                originating_evidence_id=real_ev_id,
+                supporting_sources=["opencti:stix2", "misp:attributes"],
+                observed_at="2026-12-18T10:00:01+00:00",
+                confidence_score=0.80,
+                verification_status="corroborated",
+            )
+            with client.app.state.db.connection() as conn:
+                kg.persist_correlated_graph(
+                    conn,
+                    cyber_cell_id=None, case_id=None,
+                    target_type="ip", target_value="2606:2800:220:1:248:1893:25c8:1946",
+                    masked_target="26***46", evidence_items=evs, relationships=[rel],
+                )
+            bundle = client.get("/api/v1/intel/graph/stix", headers=sa_headers).json()
+            self.assertEqual(set(bundle.keys()), {"type", "id", "objects"})
+            self.assertEqual(bundle["type"], "bundle")
+            by_type = {o["type"]: o for o in bundle["objects"]}
+            self.assertIn("ipv6-addr", by_type)
+            self.assertEqual(by_type["ipv6-addr"]["value"], "2606:2800:220:1:248:1893:25c8:1946")
+            self.assertIn("file", by_type)
+            self.assertNotIn("value", by_type["file"])
+            self.assertEqual(by_type["file"]["hashes"], {"SHA-256": sha256_val})
+            self.assertIn("user-account", by_type)
+            self.assertNotIn("value", by_type["user-account"])
+            self.assertEqual(by_type["user-account"]["account_login"], "alias_99")
+            self.assertIn("relationship", by_type)
+            self.assertTrue(by_type["relationship"]["created"].endswith("Z"))
+            self.assertTrue(by_type["relationship"]["modified"].endswith("Z"))
+
+    def test_audit_fix_05_controlled_local_end_to_end_with_real_tool_worker_app(self):
+        """Audit 6: Full 10-step controlled E2E test wiring the real FastAPI tool_worker.py app."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from workers import tool_worker
+
+        os.environ["WORKER_SHARED_SECRET"] = "worker-super-secret"
+        tool_worker._SEEN_NONCES.clear()
+        worker_test_client = TestClient(tool_worker.app)
+
+        def real_worker_bridge(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "subfinder.worker.local" in url or "bbot.worker.local" in url:
+                # Forward to the real workers/tool_worker.py FastAPI app
+                path = request.url.path
+                resp = worker_test_client.request(
+                    request.method,
+                    path,
+                    content=request.content,
+                    headers=dict(request.headers),
+                )
+                return httpx.Response(resp.status_code, content=resp.content, headers=dict(resp.headers))
+            return _make_full_mock_worker_transport()(request)
+
+        def fake_subprocess(cmd, **_kwargs):
+            if cmd[0] == "subfinder":
+                out = "\n".join([
+                    json.dumps({"host": "portal.example.com", "sources": ["crtsh"]}),
+                    json.dumps({"host": "api.example.com", "sources": ["virustotal"]}),
+                ])
+                return SimpleNamespace(stdout=out, stderr="", returncode=0)
+            if cmd[0] == "bbot":
+                out = "\n".join([
+                    json.dumps({"type": "DNS_NAME", "data": "api.example.com", "module": "certspotter"}),
+                    json.dumps({"type": "IP_ADDRESS", "data": "93.184.216.34", "module": "dnsresolve"}),
+                ])
+                return SimpleNamespace(stdout=out, stderr="", returncode=0)
+            return SimpleNamespace(stdout="", stderr="", returncode=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("workers.tool_worker.shutil.which", return_value="/usr/local/bin/stub"),
+                patch("workers.tool_worker.subprocess.run", side_effect=fake_subprocess),
+                patch("workers.tool_worker._resolve_ips", return_value=["93.184.216.34"]),
+            ):
+                client = self._build_client(tmp, configure_engines=True, worker_handler=real_worker_bridge)
+                sa_headers = self._login(client, "superadmin@cyberintel.gov.in", "SuperStrongTestPassword!2026")
+
+                # Step 1 & 2: Preview plan
+                plan = client.post("/api/v1/intel/plan", headers=sa_headers, json={"target_value": "example.com"})
+                self.assertEqual(plan.status_code, 200)
+                self.assertEqual(plan.json()["target_type"], "domain")
+
+                # Step 3–9: Execute full investigation through real HMAC+nonce tool_worker.py
+                inv = client.post(
+                    "/api/v1/intel/investigate",
+                    headers=sa_headers,
+                    json={"target_value": "example.com", "modules": ["subfinder", "bbot", "opencti"]},
+                )
+                self.assertEqual(inv.status_code, 200, inv.text)
+                data = inv.json()
+                self.assertEqual(data["status"], "completed")
+                self.assertTrue(data["search_id"].startswith("CIA-OSINT-"))
+                self.assertIn("api.example.com", {c["entity_value"] for c in data["corroborated_entities"]})
+                self.assertGreaterEqual(len(data["report"]["timeline"]), data["evidence_count"])
+                self.assertEqual(len(data["report"]["integrity_sha256"]), 64)
+
+                # Step 10: Verify KG persisted
+                kg = client.get("/api/v1/intel/graph?entity_value=example.com", headers=sa_headers)
+                self.assertEqual(kg.status_code, 200)
+                self.assertGreaterEqual(kg.json()["entities_count"], 3)
 
 if __name__ == "__main__":
     unittest.main()

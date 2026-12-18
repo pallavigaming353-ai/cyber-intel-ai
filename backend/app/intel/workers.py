@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -37,9 +38,18 @@ from app.osint.base import (
 )
 
 
-def compute_worker_signature(secret: str, timestamp: str, body_bytes: bytes) -> str:
+def compute_worker_signature(
+    secret: str,
+    timestamp: str,
+    body_bytes: bytes,
+    *,
+    nonce: str = "",
+) -> str:
     """Compute HMAC-SHA256 signature for internal API <-> worker authentication."""
-    msg = timestamp.encode("ascii") + b"." + body_bytes
+    if nonce:
+        msg = f"{timestamp}.{nonce}.".encode("ascii") + body_bytes
+    else:
+        msg = timestamp.encode("ascii") + b"." + body_bytes
     return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
 
 
@@ -49,6 +59,7 @@ def verify_worker_signature(
     signature: str,
     body_bytes: bytes,
     *,
+    nonce: str = "",
     max_skew_seconds: int = 300,
 ) -> bool:
     """Verify HMAC-SHA256 signature on worker side with replay-window protection."""
@@ -60,7 +71,7 @@ def verify_worker_signature(
         return False
     if abs(int(time.time()) - ts_val) > max_skew_seconds:
         return False
-    expected = compute_worker_signature(secret, timestamp, body_bytes)
+    expected = compute_worker_signature(secret, timestamp, body_bytes, nonce=nonce)
     return hmac.compare_digest(expected, signature)
 
 
@@ -94,10 +105,12 @@ def validate_external_target_not_private(
         host = val.lower().rstrip(".")
         if (
             not host
+            or host.startswith("-")
+            or any(ch in host for ch in " \t\r\n;|&$`")
             or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
             or host.endswith((".local", ".internal", ".localhost", ".arpa"))
         ):
-            raise SSRFBlockedError(f"Blocked internal/local domain '{host}'.")
+            raise SSRFBlockedError(f"Blocked internal/local or malformed domain '{host}'.")
         # If literal IP was passed as domain
         try:
             ip_obj = ipaddress.ip_address(host)
@@ -106,19 +119,20 @@ def validate_external_target_not_private(
             return host
         except ValueError:
             pass
-        # Resolve A/AAAA when resolver is provided (or live DNS) to prevent DNS rebinding/private targets
-        if dns_resolver is not None:
-            try:
-                ips = dns_resolver(host, 443)
-            except OSError as exc:
-                raise SSRFBlockedError(f"DNS resolution failed for '{host}': {exc}") from exc
-            if not ips:
-                raise SSRFBlockedError(f"No DNS records resolved for '{host}'.")
-            for ip_str in ips:
-                if not is_public_routable_ip(ip_str):
-                    raise SSRFBlockedError(
-                        f"Domain '{host}' resolved to non-public IP '{ip_str}'."
-                    )
+        # ALWAYS resolve A/AAAA records (defaulting to live resolve_host_ips) to block
+        # private/loopback/metadata DNS targets and DNS rebinding in production.
+        resolver_fn = dns_resolver or resolve_host_ips
+        try:
+            ips = resolver_fn(host, 443)
+        except OSError as exc:
+            raise SSRFBlockedError(f"DNS resolution failed for '{host}': {exc}") from exc
+        if not ips:
+            raise SSRFBlockedError(f"No DNS records resolved for '{host}'.")
+        for ip_str in ips:
+            if not is_public_routable_ip(ip_str):
+                raise SSRFBlockedError(
+                    f"Domain '{host}' resolved to non-public IP '{ip_str}'."
+                )
         return host
 
     return val
@@ -165,10 +179,13 @@ class IsolatedWorkerClient:
         }
         if self.settings.worker_shared_secret:
             ts = str(int(time.time()))
-            sig = compute_worker_signature(self.settings.worker_shared_secret, ts, body_bytes)
+            nonce = secrets.token_hex(16)
+            sig = compute_worker_signature(
+                self.settings.worker_shared_secret, ts, body_bytes, nonce=nonce
+            )
             headers["X-CIA-Timestamp"] = ts
+            headers["X-CIA-Nonce"] = nonce
             headers["X-CIA-Signature"] = sig
-            headers["Authorization"] = f"Bearer {self.settings.worker_shared_secret}"
         if extra_headers:
             headers.update(extra_headers)
         return headers
@@ -220,6 +237,8 @@ class IsolatedWorkerClient:
                             error="Job cancelled during execution.",
                         )
                     attempts += 1
+                    if sign_as_worker and attempts > 1:
+                        req_headers = self._build_worker_headers(body_bytes, headers)
                     try:
                         if method.upper() == "GET":
                             resp = client.get(url, headers=req_headers, timeout=eff_timeout, follow_redirects=False)

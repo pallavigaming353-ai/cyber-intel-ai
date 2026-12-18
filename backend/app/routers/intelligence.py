@@ -58,40 +58,120 @@ class ActiveScanAuthorisationRequest(BaseModel):
     expires_in_hours: int = Field(default=24, ge=1, le=168)
 
 
-def _has_active_hq_inspection(conn: Any, officer: OfficerProfile, target_cell_id: str) -> bool:
-    """Verify whether HQ Admin holds an active, approved, non-expired inspection for target_cell_id."""
-    if officer.role not in (Role.HQ_ADMIN, Role.SUPER_ADMIN):
+def _parse_utc_dt(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        dt = raw
+    else:
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _job_matches_inspection_scope(req_row: Any, job_row: Any) -> bool:
+    """Strictly verify that a Cyber Cell intelligence job falls within the approved HQ inspection scope."""
+    scope_type = str(req_row["scope_type"] or "").strip()
+    try:
+        scope = json.loads(req_row["scope_json"] or "{}")
+    except ValueError:
         return False
+    if not isinstance(scope, dict):
+        return False
+
+    search_ids = {str(s).strip() for s in (scope.get("search_ids") or []) if str(s).strip()}
+    officer_ids = {str(o).strip() for o in (scope.get("officer_ids") or []) if str(o).strip()}
+    date_from = _parse_utc_dt(scope.get("date_from"))
+    date_to = _parse_utc_dt(scope.get("date_to"))
+
+    job_search_id = str(job_row["search_id"] or "").strip()
+    job_officer_id = str(job_row["officer_id"] or "").strip()
+    job_created = _parse_utc_dt(job_row["created_at"])
+
+    def _within_dates() -> bool:
+        if date_from is None and date_to is None:
+            return True
+        if job_created is None:
+            return False
+        if date_from is not None and job_created < date_from:
+            return False
+        if date_to is not None and job_created > date_to:
+            return False
+        return True
+
+    if scope_type == "search_ids":
+        return bool(search_ids) and job_search_id in search_ids
+    if scope_type == "officer_history":
+        return bool(officer_ids) and job_officer_id in officer_ids and _within_dates()
+    if scope_type == "date_range":
+        if date_from is None and date_to is None:
+            return False
+        return _within_dates()
+    if scope_type == "findings":
+        if not (search_ids or officer_ids or date_from is not None or date_to is not None):
+            return False
+        if search_ids and job_search_id not in search_ids:
+            return False
+        if officer_ids and job_officer_id not in officer_ids:
+            return False
+        return _within_dates()
+    return False
+
+
+def _find_matching_hq_inspection(conn: Any, officer: OfficerProfile, job_row: Any) -> Optional[str]:
+    """Return approved, non-expired, in-scope HQ inspection request_id for job_row, or None."""
+    target_cell_id = job_row["cyber_cell_id"]
+    if not target_cell_id or officer.role not in (Role.HQ_ADMIN, Role.SUPER_ADMIN):
+        return None
     now = datetime.now(timezone.utc)
     rows = conn.execute(
         """
-        SELECT access_expires_at FROM hq_inspection_requests
+        SELECT request_id, scope_type, scope_json, access_expires_at
+        FROM hq_inspection_requests
         WHERE hq_requester_user_id = ? AND target_cell_id = ? AND status = 'approved'
+        ORDER BY created_at DESC
         """,
         (officer.id, target_cell_id),
     ).fetchall()
     for r in rows:
-        raw_exp = r["access_expires_at"]
-        if not raw_exp:
+        exp_dt = _parse_utc_dt(r["access_expires_at"])
+        if exp_dt is None or exp_dt <= now:
             continue
-        exp_dt = raw_exp if isinstance(raw_exp, datetime) else datetime.fromisoformat(str(raw_exp))
-        if exp_dt.tzinfo is None:
-            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-        if exp_dt > now:
-            return True
-    return False
+        if _job_matches_inspection_scope(r, job_row):
+            return str(r["request_id"])
+    return None
 
 
-def _can_view_job(conn: Any, officer: OfficerProfile, job_row: Any) -> bool:
+def _can_view_job(conn: Any, officer: OfficerProfile, job_row: Any) -> tuple[bool, Optional[str]]:
+    if job_row["officer_user_id"] == officer.id:
+        return True, None
+    job_cell = job_row["cyber_cell_id"]
+    if officer.role == Role.CELL_ADMIN and officer.cyber_cell_id and officer.cyber_cell_id == job_cell:
+        return True, None
+    if officer.role in (Role.HQ_ADMIN, Role.SUPER_ADMIN):
+        if job_cell is None:
+            return True, None
+        req_id = _find_matching_hq_inspection(conn, officer, job_row)
+        if req_id is not None:
+            return True, req_id
+    return False, None
+
+
+def _can_cancel_job(officer: OfficerProfile, job_row: Any) -> bool:
+    """Only the job owner, their Cell Admin, or HQ Admin on HQ's own jobs may cancel a job.
+    Read-only HQ inspection grants NEVER authorise cancelling a Cyber Cell's job.
+    """
     if job_row["officer_user_id"] == officer.id:
         return True
     job_cell = job_row["cyber_cell_id"]
     if officer.role == Role.CELL_ADMIN and officer.cyber_cell_id and officer.cyber_cell_id == job_cell:
         return True
-    if officer.role in (Role.HQ_ADMIN, Role.SUPER_ADMIN):
-        if job_cell is None:
-            return True
-        return _has_active_hq_inspection(conn, officer, job_cell)
+    if officer.role in (Role.HQ_ADMIN, Role.SUPER_ADMIN) and job_cell is None:
+        return True
     return False
 
 
@@ -228,7 +308,8 @@ def get_intelligence_job(
         if not job_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Intelligence job not found.")
 
-        if not _can_view_job(conn, officer, job_row):
+        allowed, hq_inspection_request_id = _can_view_job(conn, officer, job_row)
+        if not allowed:
             record_audit_event(
                 conn,
                 action="intel.unauthorized_job_access_blocked",
@@ -246,7 +327,46 @@ def get_intelligence_job(
             )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: job belongs to another officer or Cyber Cell without approved HQ inspection.",
+                detail="Access denied: job belongs to another officer or Cyber Cell without an approved in-scope HQ inspection.",
+            )
+
+        if hq_inspection_request_id is not None:
+            access_log_id = f"IAL-{uuid.uuid4().hex[:12].upper()}"
+            now_iso = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO hq_inspection_access_logs (
+                    access_log_id, request_id, hq_user_id, hq_officer_id, target_cell_id,
+                    action, search_ids_json, records_count, ip_address, accessed_at
+                ) VALUES (?, ?, ?, ?, ?, 'records_viewed', ?, 1, ?, ?)
+                """,
+                (
+                    access_log_id,
+                    hq_inspection_request_id,
+                    officer.id,
+                    officer.officer_id or "",
+                    job_row["cyber_cell_id"],
+                    json.dumps([job_row["search_id"]]),
+                    ip,
+                    now_iso,
+                ),
+            )
+            record_audit_event(
+                conn,
+                action="hq_inspection.intel_job_viewed",
+                actor_user_id=officer.id,
+                actor_officer_id=officer.officer_id,
+                actor_role=officer.role.value,
+                severity="info",
+                target_type="intelligence_job",
+                target_id=job_id,
+                ip_address=ip,
+                details={
+                    "request_id": hq_inspection_request_id,
+                    "access_log_id": access_log_id,
+                    "target_cell_id": job_row["cyber_cell_id"],
+                    "search_id": job_row["search_id"],
+                },
             )
 
         task_rows = conn.execute(
@@ -329,8 +449,26 @@ def cancel_intelligence_job(
         ).fetchone()
         if not job_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Intelligence job not found.")
-        if not _can_view_job(conn, officer, job_row):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+        if not _can_cancel_job(officer, job_row):
+            record_audit_event(
+                conn,
+                action="intel.unauthorized_job_cancel_blocked",
+                actor_user_id=officer.id,
+                actor_officer_id=officer.officer_id,
+                actor_role=officer.role.value,
+                severity="security_alert",
+                target_type="intelligence_job",
+                target_id=job_id,
+                ip_address=get_client_ip(request),
+                details={
+                    "target_cell_id": job_row["cyber_cell_id"],
+                    "requester_cell_id": officer.cyber_cell_id,
+                },
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: only the owning officer or their Cell Admin may cancel this job.",
+            )
     cancelled = orch.cancel_job(job_id)
     return {"job_id": job_id, "cancelled": cancelled}
 

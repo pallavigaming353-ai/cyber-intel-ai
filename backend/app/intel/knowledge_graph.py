@@ -13,6 +13,7 @@ Security & Isolation Guarantees:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import uuid
 from typing import Any, Optional
@@ -372,6 +373,16 @@ class KnowledgeGraphService:
         objects: list[dict[str, Any]] = []
         stix_id_map: dict[str, str] = {}
 
+        def _stix_timestamp(raw_ts: Optional[str]) -> str:
+            if not raw_ts:
+                return utc_now_iso().replace("+00:00", "Z")
+            s = str(raw_ts).strip()
+            if s.endswith("+00:00"):
+                return s[:-6] + "Z"
+            if not s.endswith("Z"):
+                return s + "Z"
+            return s
+
         stix_type_map = {
             "domain": "domain-name",
             "subdomain": "domain-name",
@@ -384,18 +395,33 @@ class KnowledgeGraphService:
         }
 
         for ent in graph["entities"]:
+            val = ent["canonical_value"]
             stix_type = stix_type_map.get(ent["entity_type"], "x-cyber-intel-entity")
+            if ent["entity_type"] == "ip":
+                try:
+                    ip_obj = ipaddress.ip_address(val)
+                    stix_type = "ipv6-addr" if ip_obj.version == 6 else "ipv4-addr"
+                except ValueError:
+                    stix_type = "ipv4-addr"
+
             sid = ent.get("opencti_stix_id") or f"{stix_type}--{uuid.uuid5(uuid.NAMESPACE_URL, ent['entity_id'])}"
             stix_id_map[ent["entity_id"]] = sid
             obj: dict[str, Any] = {
                 "type": stix_type,
                 "spec_version": "2.1",
                 "id": sid,
-                "value": ent["canonical_value"],
                 "x_cyber_intel_entity_id": ent["entity_id"],
                 "x_cyber_intel_confidence": int(round(ent["confidence_score"] * 100)),
                 "x_cyber_intel_verification": ent["verification_status"],
             }
+            if stix_type == "file":
+                hash_len_map = {32: "MD5", 40: "SHA-1", 64: "SHA-256", 128: "SHA-512"}
+                algo_name = hash_len_map.get(len(val.strip()), "SHA-256")
+                obj["hashes"] = {algo_name: val.strip().lower()}
+            elif stix_type == "user-account":
+                obj["account_login"] = val
+            else:
+                obj["value"] = val
             objects.append(obj)
 
         for rel in graph["relationships"]:
@@ -403,11 +429,15 @@ class KnowledgeGraphService:
             tgt_sid = stix_id_map.get(rel["target_entity_id"])
             if not src_sid or not tgt_sid:
                 continue
+            created_ts = _stix_timestamp(rel.get("first_observed_at"))
+            modified_ts = _stix_timestamp(rel.get("last_observed_at") or rel.get("first_observed_at"))
             objects.append(
                 {
                     "type": "relationship",
                     "spec_version": "2.1",
                     "id": f"relationship--{uuid.uuid5(uuid.NAMESPACE_URL, rel['relationship_id'])}",
+                    "created": created_ts,
+                    "modified": modified_ts,
                     "relationship_type": rel["relationship_type"].replace("_", "-"),
                     "source_ref": src_sid,
                     "target_ref": tgt_sid,
@@ -419,8 +449,6 @@ class KnowledgeGraphService:
         return {
             "type": "bundle",
             "id": f"bundle--{uuid.uuid4()}",
-            "spec_version": "2.1",
-            "created": utc_now_iso(),
             "objects": objects,
         }
 
