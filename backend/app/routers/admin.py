@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from app.audit import record_audit_event, verify_audit_chain
+from app.audit import normalize_audit_timestamp, record_audit_event, verify_audit_chain
 from app.database import utc_now_iso
 from app.models import (
     AccountStatus,
@@ -714,6 +714,8 @@ def get_audit_logs(
     result = []
     for r in rows:
         item = dict(r)
+        if "timestamp" in item:
+            item["timestamp"] = normalize_audit_timestamp(item["timestamp"])
         item["details"] = json.loads(item.pop("details_json", "{}"))
         result.append(item)
     return result

@@ -55,6 +55,8 @@ def translate_qmark_to_pyformat(sql: str) -> str:
 class _PostgresCompatConnection:
     """Thin wrapper around a psycopg v3 connection exposing SQLite-compatible `.execute()`."""
 
+    dialect: str = "postgresql"
+
     def __init__(self, raw_conn: Any) -> None:
         self._conn = raw_conn
 
