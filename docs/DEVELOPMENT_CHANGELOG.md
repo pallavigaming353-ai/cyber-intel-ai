@@ -1,0 +1,24 @@
+# Development Changelog
+
+## `feature/p1-frontend-postgres` (P1a + P1b)
+
+### Added
+- **P1a React + TypeScript + Vite Frontend:** `frontend/index.html`, `vite.config.ts`, `tailwind.config.js`, `postcss.config.js`, `src/{main.tsx,index.css,App.tsx}`, `src/api/{client,auth,investigations,admin}.ts`, `src/auth/AuthContext.tsx`, `src/hooks/useAsync.ts`, `src/components/{AlertBanner,Badge,Modal,States}.tsx`, `src/layouts/AppLayout.tsx`, `src/pages/{AuthPage,RotatePasswordPage,DashboardPage,CasesPage,AdminOverviewPage,AdminOfficersPage,AdminAuditPage}.tsx`.
+- **P1b PostgreSQL Integration Tests:** `backend/tests/test_postgres_integration.py` (6 live PostgreSQL 15 tests).
+- **Documentation:** `docs/P1A_FRONTEND_MIGRATION.md`, `docs/P1B_POSTGRESQL_RUNTIME.md`, `docs/DATABASE_MIGRATIONS.md`, `docs/SECURITY_REVIEW.md`, `docs/CI_TEST_RESULTS.md`, `docs/PHASE_COMPLETION.md`, `docs/DEVELOPMENT_CHANGELOG.md`.
+
+### Changed
+- `backend/requirements.txt`: Added `psycopg[binary]>=3.2.0` and `psycopg-pool>=3.2.0`.
+- `backend/app/database.py`: Added pooled PostgreSQL support (`psycopg_pool.ConnectionPool`), `schema_migrations` SHA-256 tracking, `pg_advisory_xact_lock`, `bool_val()`, and `ping()` health diagnostics.
+- `backend/app/routers/auth.py`: Updated boolean inserts/updates to `db.bool_val(False)` and handled PostgreSQL `TIMESTAMPTZ` `datetime` objects in login lockout checks.
+- `backend/app/main.py`: Added FastAPI `lifespan` pool shutdown, DB dialect/health fields in `/api/v1/health`, and `frontend/dist` static serving with `backend/app/static/` fallback.
+- `backend/tests/test_p0_security.py`: Implemented live PostgreSQL 15 `test_14_postgres_case_isolation_live` and updated `test_01` to verify both built React bundle and hardened fallback `static/app.js`.
+- `Dockerfile`: Upgraded to multi-stage build (`node:22-alpine` → `python:3.11-slim`) shipping `frontend/dist` under non-root user `cia`.
+- `.github/workflows/ci.yml`: Added PostgreSQL 15 service container job applying migrations `001` and `002` and running live PG integration tests; upgraded frontend job to enforce `npm run build` and unsafe-pattern grep.
+- `frontend/src/types/api.ts`: Expanded strict TS API contracts for all auth, case, admin, and audit endpoints.
+
+## `security/p0-hardening` (Phase 1 P0)
+- `03c3e69`: Added `docs/phase_0_2_pr_comparative_audit.md`.
+- `a1edcb4`: Hardened auth cookies/CSRF, local RS256 Google JWKS, RBAC hierarchy, XSS/CSP, SSRF guard (`security_net.py`), cross-process nonce replay guard (`replay.py`), case isolation, and migration `002_p0_security_hardening.sql`.
+- `9858777`: Fixed `postcss` pin (`^8.4.47`), committed `frontend/package-lock.json`, added non-root `Dockerfile`, `.dockerignore`, `render.yaml`, and CI checks.
+- `24cd778`: Added `backend/tests/test_p0_security.py`.

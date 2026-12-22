@@ -2,7 +2,7 @@ name: Cyber Intel AI CI
 
 on:
   push:
-    branches: [ main, develop, "security/**" ]
+    branches: [ main, develop, "security/**", "feature/**" ]
   pull_request:
     branches: [ main ]
 
@@ -26,11 +26,80 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run backend security and regression tests
+      - name: Run SQLite backend security and regression tests
         run: |
-          python -m unittest discover -s tests -p "test_*.py" -v
+          python -m unittest tests/test_phase1.py tests/test_p0_security.py -v
 
-  frontend-typecheck:
+  postgres-integration-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: cyber_intel_test
+          POSTGRES_USER: cia_test
+          POSTGRES_PASSWORD: cia_ci_ephemeral_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U cia_test -d cyber_intel_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      TEST_POSTGRES_URL: postgresql://cia_test:cia_ci_ephemeral_password@127.0.0.1:5432/cyber_intel_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Wait for PostgreSQL 15 readiness
+        run: |
+          python -c "
+          import os, time, psycopg
+          url = os.environ['TEST_POSTGRES_URL']
+          for _ in range(20):
+              try:
+                  with psycopg.connect(url, connect_timeout=3) as c:
+                      c.execute('SELECT 1')
+                  print('PostgreSQL 15 is ready')
+                  break
+              except Exception:
+                  time.sleep(1)
+          else:
+              raise SystemExit('PostgreSQL 15 did not become ready in time')
+          "
+
+      - name: Apply migrations 001 and 002 and verify tracking
+        run: |
+          python -c "
+          import os
+          from app.database import Database
+          db = Database(os.environ['TEST_POSTGRES_URL'])
+          applied = db.init_schema()
+          print('Applied migrations:', applied)
+          assert '001_phase1_foundation.sql' in applied
+          assert '002_p0_security_hardening.sql' in applied
+          db.close()
+          "
+
+      - name: Run live PostgreSQL 15 integration & case isolation tests
+        run: |
+          python -m unittest tests.test_postgres_integration tests.test_p0_security.P0SecurityHardeningTests.test_14_postgres_case_isolation_live -v
+
+  frontend-build:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -52,13 +121,12 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Verify frontend build entrypoint status
+      - name: Vite production build
+        run: npm run build
+
+      - name: Verify zero unsafe DOM/token storage patterns
         run: |
-          if [ -f index.html ] && [ -f src/main.tsx ]; then
-            npm run build
-          else
-            echo "::notice::Frontend is currently a TypeScript types scaffold (no index.html/src/main.tsx yet); Vite build is scheduled for P1."
-          fi
+          ! grep -rnE "dangerouslySetInnerHTML|innerHTML|localStorage|sessionStorage|onclick=" src/
 
   container-check:
     runs-on: ubuntu-latest
@@ -66,10 +134,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Docker image and verify non-root runtime user
+      - name: Build multi-stage Docker image and verify non-root runtime user
         run: |
           docker build -t cyber-intel-ai:ci .
           UID_VAL=$(docker run --rm --entrypoint id cyber-intel-ai:ci -u)
           USER_VAL=$(docker run --rm --entrypoint id cyber-intel-ai:ci -un)
           echo "Container runs as user=$USER_VAL uid=$UID_VAL"
           test "$UID_VAL" != "0"
+          docker run --rm --entrypoint test cyber-intel-ai:ci -f /app/frontend/dist/index.html
