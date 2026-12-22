@@ -142,4 +142,156 @@ export interface HealthResponse {
   service: string;
   phase: string;
   database_dialect?: string;
+  database_ok?: boolean;
 }
+
+export interface ProviderHealthItem {
+  provider_name: string;
+  category: string;
+  display_name: string;
+  supported_types: string[];
+  source_type: string;
+  configured: boolean;
+  available: boolean;
+  requires_api_key: string[];
+  license: string;
+  status: "ready" | "not_configured" | "tool_missing" | string;
+  detail: string;
+  version: string;
+  limitations: string;
+  official_docs: string;
+}
+
+export interface CLIToolHealthItem {
+  tool_id: string;
+  binary: string;
+  installed: boolean;
+  version: string;
+  license: string;
+  maintainer_status: string;
+  docs_url: string;
+}
+
+export interface ProviderExecutionRecord {
+  id: string;
+  provider_name: string;
+  category: string;
+  source_type: string;
+  status: string;
+  error_class: string;
+  error_message: string | null;
+  attempt_count: number;
+  duration_ms: number;
+  observation_count: number;
+  started_at: string;
+  completed_at: string | null;
+}
+
+export interface OSINTObservationRecord {
+  id: string;
+  run_id: string;
+  case_id: string;
+  provider_name: string;
+  category: string;
+  source_name: string;
+  source_url: string;
+  source_type: string;
+  data_status: string;
+  observation_type: string;
+  entity_type: string;
+  entity_value: string;
+  summary: string;
+  raw_payload: Record<string, unknown>;
+  normalized: Record<string, unknown>;
+  confidence: "high" | "medium" | "low" | "informational" | string;
+  confidence_rationale: string;
+  verification_status: "unverified" | "verified" | "rejected" | string;
+  freshness_status: string;
+  limitations: string;
+  evidence_sha256: string;
+  retrieved_at: string;
+}
+
+export interface OSINTRunDetail {
+  run_id: string;
+  case_id: string;
+  requested_by_officer_id: string;
+  identifier_type: IdentifierType;
+  identifier_value: string;
+  lawful_purpose: string;
+  providers_requested: string[];
+  use_mock: boolean;
+  status: string;
+  cancel_requested: boolean;
+  started_at: string;
+  completed_at: string | null;
+  summary: Record<string, number>;
+  provider_executions: ProviderExecutionRecord[];
+  observations: OSINTObservationRecord[];
+}
+
+export interface EvidenceArtifactRecord {
+  evidence_id: string;
+  case_id: string;
+  run_id: string | null;
+  observation_id: string | null;
+  artifact_name: string;
+  artifact_type: string;
+  content_type: string;
+  byte_size: number;
+  sha256_hash: string;
+  source_name: string;
+  source_url: string;
+  acquisition_method: string;
+  collected_by_officer_id: string;
+  is_duplicate: boolean;
+  duplicate_of_evidence_id: string | null;
+  metadata: Record<string, unknown>;
+  acquired_at: string;
+}
+
+export interface GraphNode {
+  id: string;
+  entity_type: string;
+  canonical_value: string;
+  label: string;
+  observation_count: number;
+  source_providers: string[];
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation_type: string;
+  match_strength: "confirmed_exact" | "corroborated" | "possible_lead" | string;
+  confidence_rationale: string;
+  explanation: string;
+  supporting_providers: string[];
+  supporting_observation_ids: string[];
+  limitations: string;
+  first_observed_at: string;
+}
+
+export interface CaseGraphResponse {
+  case_id: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  disclaimer: string;
+}
+
+export interface TimelineEventRecord {
+  id: string;
+  case_id: string;
+  run_id: string | null;
+  observation_id: string | null;
+  event_time: string;
+  event_type: string;
+  source_name: string;
+  summary: string;
+  confidence: string;
+  metadata: Record<string, unknown>;
+}
+

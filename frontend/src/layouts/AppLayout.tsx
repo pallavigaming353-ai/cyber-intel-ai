@@ -5,6 +5,8 @@ import { Badge } from "../components/Badge";
 export type NavKey =
   | "dashboard"
   | "cases"
+  | "workspace"
+  | "providers"
   | "admin-overview"
   | "admin-officers"
   | "admin-audit";
@@ -19,6 +21,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: "dashboard", label: "Dashboard", section: "Workspace" },
   { key: "cases", label: "Investigation Cases", section: "Workspace" },
+  { key: "providers", label: "OSINT Providers & Tools", section: "Workspace" },
   {
     key: "admin-overview",
     label: "Overview & Approvals",
@@ -42,6 +45,8 @@ const NAV_ITEMS: NavItem[] = [
 const PAGE_TITLES: Record<NavKey, string> = {
   dashboard: "Intelligence Workspace",
   cases: "Investigation Cases",
+  workspace: "Case Investigation Workspace",
+  providers: "OSINT Provider & Tool Registry",
   "admin-overview": "Admin Overview & Approvals",
   "admin-officers": "Officer Directory & RBAC",
   "admin-audit": "Tamper-Evident Audit Logs",
@@ -112,9 +117,13 @@ export function AppLayout({
               key={item.key}
               type="button"
               onClick={() => handleSelect(item.key)}
-              aria-current={active === item.key ? "page" : undefined}
+              aria-current={
+                active === item.key || (active === "workspace" && item.key === "cases")
+                  ? "page"
+                  : undefined
+              }
               className={`rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
-                active === item.key
+                active === item.key || (active === "workspace" && item.key === "cases")
                   ? "bg-intel-panel text-intel-glow"
                   : "text-slate-300 hover:bg-intel-panel hover:text-white"
               }`}
@@ -122,20 +131,6 @@ export function AppLayout({
               {item.label}
             </button>
           ))}
-
-          <div className="mt-4">
-            <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-widest text-slate-400">
-              OSINT Modules (P2)
-            </p>
-            <div className="flex items-center justify-between rounded-lg px-3 py-1.5 text-xs text-slate-500">
-              <span>Phone / Email / User</span>
-              <Badge tone="neutral">P2</Badge>
-            </div>
-            <div className="flex items-center justify-between rounded-lg px-3 py-1.5 text-xs text-slate-500">
-              <span>Domain / IP / Web</span>
-              <Badge tone="neutral">P2</Badge>
-            </div>
-          </div>
 
           {adminItems.length > 0 && (
             <div className="mt-4">

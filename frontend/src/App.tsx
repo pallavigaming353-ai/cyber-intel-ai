@@ -7,12 +7,16 @@ import { AdminOfficersPage } from "./pages/AdminOfficersPage";
 import { AdminOverviewPage } from "./pages/AdminOverviewPage";
 import { AuthPage } from "./pages/AuthPage";
 import { CasesPage } from "./pages/CasesPage";
+import { CaseWorkspacePage } from "./pages/CaseWorkspacePage";
 import { DashboardPage } from "./pages/DashboardPage";
+import { ProvidersPage } from "./pages/ProvidersPage";
 import { RotatePasswordPage } from "./pages/RotatePasswordPage";
+import type { InvestigationRecord } from "./types/api";
 
 function WorkspaceRouter() {
   const { officer, loading, hasPermission } = useAuth();
   const [active, setActive] = useState<NavKey>("dashboard");
+  const [activeCase, setActiveCase] = useState<InvestigationRecord | null>(null);
 
   if (loading) {
     return (
@@ -30,8 +34,22 @@ function WorkspaceRouter() {
     return <RotatePasswordPage />;
   }
 
+  const openWorkspace = (record: InvestigationRecord) => {
+    setActiveCase(record);
+    setActive("workspace");
+  };
+
   const renderPage = () => {
-    if (active === "cases") return <CasesPage />;
+    if (active === "workspace" && activeCase) {
+      return (
+        <CaseWorkspacePage
+          record={activeCase}
+          onBack={() => setActive("cases")}
+        />
+      );
+    }
+    if (active === "cases") return <CasesPage onOpenWorkspace={openWorkspace} />;
+    if (active === "providers") return <ProvidersPage />;
     if (active === "admin-overview" && hasPermission("admin:overview")) {
       return <AdminOverviewPage />;
     }

@@ -30,7 +30,11 @@ const STATUS_TONE: Record<CaseStatus, "info" | "ok" | "warn" | "neutral"> = {
   archived: "neutral",
 };
 
-export function CasesPage() {
+export function CasesPage({
+  onOpenWorkspace,
+}: {
+  onOpenWorkspace?: (record: InvestigationRecord) => void;
+}) {
   const { officer, hasPermission } = useAuth();
   const canCreate = hasPermission("investigations:create");
   const cases = useAsync(() => listInvestigations(), []);
@@ -281,7 +285,16 @@ export function CasesPage() {
                     <td className="py-2.5 pr-3 font-mono text-xs text-slate-300">
                       {c.owner_officer_id}
                     </td>
-                    <td className="py-2.5">
+                    <td className="flex flex-wrap gap-1.5 py-2.5">
+                      {onOpenWorkspace && (
+                        <button
+                          type="button"
+                          className="intel-btn"
+                          onClick={() => onOpenWorkspace(c)}
+                        >
+                          Workspace
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="intel-btn-ghost"
