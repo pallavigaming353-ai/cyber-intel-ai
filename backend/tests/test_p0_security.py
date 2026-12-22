@@ -165,8 +165,13 @@ class P0SecurityHardeningTests(unittest.TestCase):
         html = resp.text
         self.assertNotIn("onclick=", html.lower())
         self.assertNotIn("localstorage", html.lower())
-        self.assertIn('<script src="/static/app.js"></script>', html)
+        self.assertTrue(
+            '<script src="/static/app.js"></script>' in html
+            or ('type="module"' in html and "/assets/" in html),
+            html,
+        )
 
+        # Verify fallback static/app.js stays hardened too
         js_resp = self.client.get("/static/app.js")
         self.assertEqual(js_resp.status_code, 200)
         self.assertNotIn("localStorage", js_resp.text)
@@ -737,8 +742,121 @@ class P0SecurityHardeningTests(unittest.TestCase):
         "No PostgreSQL test database configured (set TEST_POSTGRES_URL to execute PG isolation test).",
     )
     def test_14_postgres_case_isolation_live(self) -> None:
-        # Placeholder for P1 psycopg connection pool integration test against live PG.
-        self.assertTrue(os.getenv("TEST_POSTGRES_URL"))
+        pg_url = os.environ["TEST_POSTGRES_URL"]
+        pg_db = Database(pg_url)
+        try:
+            pg_db.init_schema()
+            with pg_db.connection() as conn:
+                conn.execute("TRUNCATE TABLE investigations, sessions, login_attempts, request_nonces, officers RESTART IDENTITY CASCADE")
+                conn.execute("TRUNCATE TABLE officer_id_counters, case_id_counters")
+                # audit_logs is protected by append-only trigger; recreate cleanly in disposable test DB only
+                conn.execute("DROP TRIGGER IF EXISTS trg_audit_no_update ON audit_logs")
+                conn.execute("TRUNCATE TABLE audit_logs RESTART IDENTITY")
+                conn.execute(
+                    "CREATE TRIGGER trg_audit_no_update BEFORE UPDATE OR DELETE ON audit_logs "
+                    "FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_tampering()"
+                )
+        finally:
+            pg_db.close()
+
+        pg_app = create_app(
+            settings=Settings(
+                app_env="testing",
+                database_url=pg_url,
+                jwt_secret_key=self.secret,
+                bootstrap_super_admin_email=self.admin_email,
+                bootstrap_super_admin_password=self.admin_password,
+                bootstrap_must_rotate_password=False,
+                cors_origins=("http://testserver",),
+                rate_limit_auth_per_minute=200,
+            )
+        )
+        try:
+            c = TestClient(pg_app)
+            health = c.get("/api/v1/health")
+            self.assertEqual(health.status_code, 200)
+            self.assertEqual(health.json()["database_dialect"], "postgresql")
+            self.assertTrue(health.json()["database_ok"])
+
+            sa_tok = c.post(
+                "/api/v1/auth/login",
+                json={"email": self.admin_email, "password": self.admin_password},
+            ).json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}"}
+
+            def mk_user(email: str, dept: str, role: str):
+                u = c.post(
+                    "/api/v1/auth/register",
+                    json={
+                        "full_name": email.split("@")[0],
+                        "email": email,
+                        "password": "StrongOfficer!Pass2026",
+                        "department": dept,
+                        "designation": "Inspector",
+                        "jurisdiction": "District",
+                    },
+                ).json()
+                c.post(
+                    f"/api/v1/admin/officers/{u['id']}/approve",
+                    headers=sa_hdr,
+                    json={"role": role, "verification_note": "PG live verified"},
+                )
+                tok = c.post(
+                    "/api/v1/auth/login",
+                    json={"email": email, "password": "StrongOfficer!Pass2026"},
+                ).json()["access_token"]
+                return u["id"], {"Authorization": f"Bearer {tok}"}
+
+            _, o1_hdr = mk_user("pg.o1@police.test.gov.in", "Cell Alpha", "investigating_officer")
+            o2_id, o2_hdr = mk_user("pg.o2@police.test.gov.in", "Cell Beta", "investigating_officer")
+            _, sen_a_hdr = mk_user("pg.sa@police.test.gov.in", "Cell Alpha", "senior_officer")
+            _, sen_b_hdr = mk_user("pg.sb@police.test.gov.in", "Cell Beta", "senior_officer")
+
+            case = c.post(
+                "/api/v1/investigations",
+                headers=o1_hdr,
+                json={
+                    "case_reference": "FIR-PG-001",
+                    "title": "PostgreSQL Isolation Probe",
+                    "lawful_purpose": "Testing live PostgreSQL 15 case & officer isolation.",
+                    "identifier_type": "domain",
+                    "identifier_value": "pg-case.invalid",
+                },
+            )
+            self.assertEqual(case.status_code, 201, case.text)
+            cid = case.json()["case_id"]
+            self.assertRegex(cid, r"^CIA-CASE-\d{4}-000001$")
+
+            # Unshared officer & other-dept senior officer denied
+            self.assertEqual(c.get(f"/api/v1/investigations/{cid}", headers=o2_hdr).status_code, 403)
+            self.assertEqual(c.get("/api/v1/investigations", headers=o2_hdr).json(), [])
+            self.assertEqual(c.get(f"/api/v1/investigations/{cid}", headers=sen_b_hdr).status_code, 403)
+
+            # Same-dept senior officer sees case
+            self.assertEqual(
+                [x["case_id"] for x in c.get("/api/v1/investigations", headers=sen_a_hdr).json()],
+                [cid],
+            )
+
+            # Share with o2 -> visible in both list & detail
+            sh = c.post(
+                f"/api/v1/investigations/{cid}/share",
+                headers=o1_hdr,
+                json={"officer_user_ids": [o2_id]},
+            )
+            self.assertEqual(sh.status_code, 200)
+            self.assertEqual(
+                [x["case_id"] for x in c.get("/api/v1/investigations", headers=o2_hdr).json()],
+                [cid],
+            )
+            self.assertEqual(c.get(f"/api/v1/investigations/{cid}", headers=o2_hdr).status_code, 200)
+
+            # Verify audit chain intact on PostgreSQL
+            ver = c.get("/api/v1/admin/audit-logs/verify", headers=sa_hdr)
+            self.assertEqual(ver.status_code, 200)
+            self.assertTrue(ver.json()["valid"], ver.text)
+        finally:
+            pg_app.state.db.close()
 
 
 if __name__ == "__main__":

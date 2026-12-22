@@ -1,11 +1,12 @@
-"""CYBER INTEL AI — FastAPI Application Entrypoint (P0 Security Hardened)."""
+"""CYBER INTEL AI — FastAPI Application Entrypoint (P1a React/Vite + P1b Pooled PostgreSQL)."""
 
 from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -47,19 +48,26 @@ def create_app(
                 },
             )
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            db.close()
+
     app = FastAPI(
         title=cfg.app_name,
         description="One Platform. Multiple Intelligence Sources. Smarter Investigations.",
-        version="0.1.1-p0-hardened",
+        version="0.2.0-p1",
         docs_url="/docs" if cfg.docs_enabled else None,
         redoc_url="/redoc" if cfg.docs_enabled else None,
         openapi_url="/openapi.json" if cfg.docs_enabled else None,
+        lifespan=lifespan,
     )
     app.state.settings = cfg
     app.state.db = db
     app.state.google_verifier = google_verifier or verify_google_id_token
 
-    # CORS
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -68,7 +76,6 @@ def create_app(
         allow_headers=["Authorization", "Content-Type", cfg.csrf_header_name],
     )
 
-    # Bounded sliding-window rate limiter on credential-submitting auth endpoints only
     auth_hits: dict[str, deque[float]] = defaultdict(deque)
 
     def _prune_auth_hits(now: float) -> None:
@@ -117,27 +124,39 @@ def create_app(
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
-    # Routers
     app.include_router(auth.router, prefix=cfg.api_prefix)
     app.include_router(admin.router, prefix=cfg.api_prefix)
     app.include_router(investigations.router, prefix=cfg.api_prefix)
 
     @app.get(f"{cfg.api_prefix}/health", tags=["System"])
-    def health() -> dict[str, str]:
+    def health() -> dict[str, Any]:
+        db_status = db.ping()
         return {
-            "status": "ok",
+            "status": "ok" if db_status.get("ok") else "degraded",
             "service": cfg.app_name,
-            "phase": "1-p0-hardened",
+            "phase": "1-p1-frontend-postgres",
+            "database_dialect": db_status.get("dialect"),
+            "database_ok": bool(db_status.get("ok")),
         }
 
-    # Serve standalone hardened dark intelligence dashboard UI
+    # Serve compiled React/Vite bundle (frontend/dist) when built, keeping static/ fallback
+    repo_root = Path(__file__).resolve().parents[2]
+    dist_dir = repo_root / "frontend" / "dist"
+    dist_index = dist_dir / "index.html"
+    dist_assets = dist_dir / "assets"
+
     static_dir = Path(__file__).resolve().parent / "static"
     ui_index = static_dir / "index.html"
+
+    if dist_assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(dist_assets)), name="frontend-assets")
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     @app.get("/", include_in_schema=False)
     def serve_dashboard():
+        if dist_index.is_file():
+            return FileResponse(dist_index)
         if ui_index.exists():
             return FileResponse(ui_index)
         return {"service": cfg.app_name, "health": f"{cfg.api_prefix}/health"}
@@ -149,8 +168,7 @@ _default_app: Optional[FastAPI] = None
 
 
 def __getattr__(name: str):
-    """Lazily create `app` for `uvicorn app.main:app` so importing `create_app` in tests
-    never triggers default-env bootstrap."""
+    """Lazily create `app` for `uvicorn app.main:app`."""
     global _default_app
     if name == "app":
         if _default_app is None:

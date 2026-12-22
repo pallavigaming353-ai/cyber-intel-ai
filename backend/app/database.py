@@ -1,30 +1,97 @@
-"""Database initialization, schema triggers, and atomic ID generation.
+"""Dual-dialect Database Manager (PostgreSQL via psycopg v3 + psycopg_pool, and SQLite).
 
-Uses SQLite for local development and automated testing, mirroring the exact
-constraints and triggers defined in migrations/001_phase1_foundation.sql and
-migrations/002_p0_security_hardening.sql for PostgreSQL.
+Supports:
+  - Production / Staging / CI: `postgresql://...` or `postgres://...` with pooled connections
+  - Local Dev / Lightweight tests: `sqlite:///...` or `sqlite:///:memory:`
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from app.config import Settings
 from app.models import AccountStatus, ApprovalStatus, ROLE_DEFAULT_PERMISSIONS, Role
 from app.security import hash_password
 
 _PLACEHOLDER_PREFIXES = ("REPLACE_WITH", "CHANGEME", "CHANGE_ME", "YOUR_")
+# Fixed 64-bit signed advisory lock key serializing concurrent PostgreSQL migrations.
+SCHEMA_MIGRATION_ADVISORY_LOCK_KEY = 682745190312456101
+_MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _strip_outer_transaction(sql_text: str) -> str:
+    """Strip top-level BEGIN;/COMMIT; so migrations run atomically inside our managed tx."""
+    cleaned = re.sub(
+        r"^(\s*(?:--[^\n]*\n|\s)*)BEGIN\s*;\s*", r"\1", sql_text, count=1, flags=re.IGNORECASE
+    )
+    cleaned = re.sub(
+        r"\s*COMMIT\s*;(\s*(?:--[^\n]*\n|\s)*)$", r"\1", cleaned, count=1, flags=re.IGNORECASE
+    )
+    return cleaned
+
+
+def translate_qmark_to_pyformat(sql: str, has_params: bool = True) -> str:
+    """Convert SQLite `?` placeholders to psycopg `%s` outside single-quoted literals.
+
+    When `has_params` is True, also escapes literal `%` characters as `%%` so psycopg
+    never mistakes them for format specifiers.
+    """
+    out: list[str] = []
+    in_single = False
+    i = 0
+    length = len(sql)
+    while i < length:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < length and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        elif ch == "%" and has_params:
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _PostgresCompatConnection:
+    """Thin wrapper over a pooled psycopg v3 connection exposing SQLite-like `.execute()`."""
+
+    dialect: str = "postgresql"
+
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] | None = None) -> Any:
+        use_params = bool(params)
+        translated = translate_qmark_to_pyformat(sql, has_params=use_params)
+        if use_params:
+            return self._conn.execute(translated, tuple(params))  # type: ignore[arg-type]
+        return self._conn.execute(translated)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
 
 
 SQLITE_SCHEMA_SQL = """
@@ -169,35 +236,62 @@ CREATE INDEX IF NOT EXISTS idx_investigations_case_id ON investigations(case_id)
 
 
 class Database:
-    """Thread-safe SQLite database manager with atomic ID generation."""
+    """Dual-dialect Database manager supporting pooled PostgreSQL and SQLite."""
 
-    dialect = "sqlite"
-
-    def __init__(self, database_url: str, officer_id_prefix: str = "CIA-OFF") -> None:
-        self.database_url = database_url
+    def __init__(
+        self,
+        database_url: str,
+        officer_id_prefix: str = "CIA-OFF",
+        pool_min_size: int = 1,
+        pool_max_size: int = 10,
+    ) -> None:
+        self.database_url = database_url.strip()
         self.officer_id_prefix = officer_id_prefix
         self._lock = threading.RLock()
-        self._db_path = self._resolve_sqlite_path(database_url)
-        if self._db_path != ":memory:":
-            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        # Keep one shared connection for :memory: databases
+        self._pool: Any = None
         self._memory_conn: sqlite3.Connection | None = None
-        if self._db_path == ":memory:":
-            self._memory_conn = self._open_connection()
+        self._db_path: str = ""
 
-    @staticmethod
-    def _resolve_sqlite_path(url: str) -> str:
-        if url == "sqlite:///:memory:":
-            return ":memory:"
-        if url.startswith("sqlite:///"):
-            return url[len("sqlite:///"):]
-        raise ValueError(
-            "P0 runtime on main supports sqlite:/// URLs. "
-            "For PostgreSQL, apply backend/migrations/001_phase1_foundation.sql and "
-            "002_p0_security_hardening.sql; full psycopg runtime pooling is scheduled for P1."
+        if self.database_url.startswith(("postgresql://", "postgres://")):
+            self.dialect = "postgresql"
+            if self.database_url.startswith("postgres://"):
+                self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
+            self._init_pg_pool(pool_min_size, pool_max_size)
+        elif self.database_url == "sqlite:///:memory:":
+            self.dialect = "sqlite"
+            self._db_path = ":memory:"
+            self._memory_conn = self._open_sqlite()
+        elif self.database_url.startswith("sqlite:///"):
+            self.dialect = "sqlite"
+            self._db_path = self.database_url[len("sqlite:///"):]
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+        else:
+            raise ValueError(
+                f"Unsupported DATABASE_URL scheme. Expected 'postgresql://', 'postgres://', or 'sqlite:///'."
+            )
+
+    def _init_pg_pool(self, min_size: int, max_size: int) -> None:
+        try:
+            from psycopg.rows import dict_row
+            from psycopg_pool import ConnectionPool
+        except ImportError as exc:
+            raise RuntimeError(
+                "PostgreSQL support requires 'psycopg[binary]>=3.2.0' and 'psycopg-pool>=3.2.0'."
+            ) from exc
+
+        self._pool = ConnectionPool(
+            conninfo=self.database_url,
+            min_size=min_size,
+            max_size=max_size,
+            timeout=10.0,
+            kwargs={"row_factory": dict_row, "connect_timeout": 10},
+            open=True,
         )
 
-    def _open_connection(self) -> sqlite3.Connection:
+    def bool_val(self, value: bool) -> bool | int:
+        return bool(value) if self.dialect == "postgresql" else (1 if value else 0)
+
+    def _open_sqlite(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
@@ -207,7 +301,20 @@ class Database:
         return conn
 
     @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
+    def connection(self) -> Iterator[Any]:
+        if self.dialect == "postgresql":
+            if self._pool is None:
+                raise RuntimeError("PostgreSQL connection pool is closed.")
+            with self._pool.connection() as raw_conn:
+                compat = _PostgresCompatConnection(raw_conn)
+                try:
+                    yield compat
+                    raw_conn.commit()
+                except Exception:
+                    raw_conn.rollback()
+                    raise
+            return
+
         with self._lock:
             if self._memory_conn is not None:
                 try:
@@ -217,7 +324,7 @@ class Database:
                     self._memory_conn.rollback()
                     raise
             else:
-                conn = self._open_connection()
+                conn = self._open_sqlite()
                 try:
                     yield conn
                     conn.commit()
@@ -227,10 +334,21 @@ class Database:
                 finally:
                     conn.close()
 
-    def init_schema(self) -> None:
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
+            self._pool = None
+        if self._memory_conn is not None:
+            self._memory_conn.close()
+            self._memory_conn = None
+
+    def init_schema(self, migrations_dir: Path | None = None) -> list[str]:
+        """Initialize schema idempotently; returns list of newly applied migration filenames."""
+        if self.dialect == "postgresql":
+            return self._apply_postgres_migrations(migrations_dir or _MIGRATIONS_DIR)
+
         with self.connection() as conn:
             conn.executescript(SQLITE_SCHEMA_SQL)
-            # Non-destructive upgrade for existing local SQLite databases
             cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(officers)").fetchall()
@@ -239,9 +357,91 @@ class Database:
                 conn.execute(
                     "ALTER TABLE officers ADD COLUMN must_rotate_password INTEGER NOT NULL DEFAULT 0"
                 )
+        return []
 
-    def generate_next_officer_id(self, conn: sqlite3.Connection) -> str:
+    def _apply_postgres_migrations(self, migrations_dir: Path) -> list[str]:
+        sql_files = sorted(migrations_dir.glob("*.sql"))
+        if not sql_files:
+            raise RuntimeError(f"No SQL migration files found in {migrations_dir}")
+
+        applied_now: list[str] = []
+        with self.connection() as conn:
+            # Serialize concurrent migrations across processes/replicas
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(?)",
+                (SCHEMA_MIGRATION_ADVISORY_LOCK_KEY,),
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    filename TEXT PRIMARY KEY,
+                    sha256 TEXT NOT NULL,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+            existing = {
+                row["filename"]: row["sha256"]
+                for row in conn.execute(
+                    "SELECT filename, sha256 FROM schema_migrations"
+                ).fetchall()
+            }
+            for sql_file in sql_files:
+                raw_text = sql_file.read_text(encoding="utf-8")
+                checksum = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+                if sql_file.name in existing:
+                    if existing[sql_file.name] != checksum:
+                        raise RuntimeError(
+                            f"Migration checksum mismatch for '{sql_file.name}': "
+                            "previously applied migration file was modified."
+                        )
+                    continue
+                body = _strip_outer_transaction(raw_text)
+                conn._conn.execute(body)
+                conn.execute(
+                    "INSERT INTO schema_migrations (filename, sha256, applied_at) VALUES (?, ?, ?)",
+                    (sql_file.name, checksum, utc_now_iso()),
+                )
+                applied_now.append(sql_file.name)
+        return applied_now
+
+    def ping(self) -> dict[str, Any]:
+        """Lightweight database health & pool diagnostic (never exposes credentials/URL)."""
+        try:
+            with self.connection() as conn:
+                if self.dialect == "postgresql":
+                    ver_row = conn.execute("SELECT version() AS v").fetchone()
+                    ver = str(ver_row["v"]).split(",")[0] if ver_row else "PostgreSQL"
+                    pool_stats = self._pool.get_stats() if self._pool is not None else {}
+                    return {
+                        "ok": True,
+                        "dialect": "postgresql",
+                        "version": ver,
+                        "pool_size": pool_stats.get("pool_size"),
+                        "pool_available": pool_stats.get("pool_available"),
+                    }
+                conn.execute("SELECT 1").fetchone()
+                return {
+                    "ok": True,
+                    "dialect": "sqlite",
+                    "version": f"SQLite {sqlite3.sqlite_version}",
+                }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "dialect": self.dialect,
+                "error": exc.__class__.__name__,
+            }
+
+    def generate_next_officer_id(self, conn: Any) -> str:
         """Collision-resistant atomic sequential Officer ID (e.g. CIA-OFF-2026-000001)."""
+        if self.dialect == "postgresql":
+            row = conn.execute(
+                "SELECT generate_next_officer_id(?) AS officer_id",
+                (self.officer_id_prefix,),
+            ).fetchone()
+            return str(row["officer_id"])
+
         year = datetime.now(timezone.utc).year
         conn.execute(
             "INSERT INTO officer_id_counters (year, last_seq) VALUES (?, 1) "
@@ -254,8 +454,15 @@ class Database:
         seq = int(row["last_seq"])
         return f"{self.officer_id_prefix}-{year}-{seq:06d}"
 
-    def generate_next_case_id(self, conn: sqlite3.Connection) -> str:
+    def generate_next_case_id(self, conn: Any) -> str:
         """Collision-resistant atomic sequential Case ID (e.g. CIA-CASE-2026-000001)."""
+        if self.dialect == "postgresql":
+            row = conn.execute(
+                "SELECT generate_next_case_id(?) AS case_id",
+                ("CIA-CASE",),
+            ).fetchone()
+            return str(row["case_id"])
+
         year = datetime.now(timezone.utc).year
         conn.execute(
             "INSERT INTO case_id_counters (year, last_seq) VALUES (?, 1) "
@@ -269,12 +476,7 @@ class Database:
         return f"CIA-CASE-{year}-{seq:06d}"
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
-        """Create initial Super Admin if no Super Admin exists yet.
-
-        Enforces strict non-empty, non-placeholder password (>= 12 chars) on empty DB
-        and sets `must_rotate_password = 1` when required by configuration (always True
-        outside development/testing).
-        """
+        """Create initial Super Admin if no Super Admin exists yet."""
         with self.connection() as conn:
             existing = conn.execute(
                 "SELECT id FROM officers WHERE role = ? LIMIT 1",
@@ -297,7 +499,7 @@ class Database:
                     "initialization, rotate it immediately on login, and remove it afterwards."
                 )
 
-            must_rotate = 1 if settings.bootstrap_must_rotate_password else 0
+            must_rotate = self.bool_val(settings.bootstrap_must_rotate_password)
             now = utc_now_iso()
             user_id = str(uuid.uuid4())
             officer_id = self.generate_next_officer_id(conn)
@@ -317,7 +519,7 @@ class Database:
                     settings.bootstrap_super_admin_name,
                     settings.bootstrap_super_admin_email.strip().lower(),
                     None,
-                    0,
+                    self.bool_val(False),
                     hash_password(pwd),
                     "local",
                     Role.SUPER_ADMIN.value,
@@ -338,5 +540,5 @@ class Database:
                 "id": user_id,
                 "officer_id": officer_id,
                 "email": settings.bootstrap_super_admin_email.strip().lower(),
-                "must_rotate_password": bool(must_rotate),
+                "must_rotate_password": bool(settings.bootstrap_must_rotate_password),
             }

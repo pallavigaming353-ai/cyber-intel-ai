@@ -143,7 +143,8 @@ def _check_login_lockout(conn, email: str) -> None:
     ).fetchone()
     if not row or not row["locked_until"]:
         return
-    locked_until = datetime.fromisoformat(row["locked_until"])
+    raw_locked = row["locked_until"]
+    locked_until = raw_locked if isinstance(raw_locked, datetime) else datetime.fromisoformat(str(raw_locked))
     if locked_until.tzinfo is None:
         locked_until = locked_until.replace(tzinfo=timezone.utc)
     if locked_until > datetime.now(timezone.utc):
@@ -161,7 +162,8 @@ def _record_failed_login(conn, email: str, max_attempts: int, lockout_minutes: i
     ).fetchone()
     count = int(row["failed_count"]) + 1 if row else 1
     if row and row["locked_until"]:
-        prev_lock = datetime.fromisoformat(row["locked_until"])
+        raw_prev = row["locked_until"]
+        prev_lock = raw_prev if isinstance(raw_prev, datetime) else datetime.fromisoformat(str(raw_prev))
         if prev_lock.tzinfo is None:
             prev_lock = prev_lock.replace(tzinfo=timezone.utc)
         if prev_lock <= now_dt:
@@ -225,6 +227,7 @@ def register_officer(payload: OfficerRegisterRequest, request: Request) -> Offic
                 detail="An account with this official email already exists.",
             )
 
+        bool_false = db.bool_val(False)
         conn.execute(
             """
             INSERT INTO officers (
@@ -232,13 +235,14 @@ def register_officer(payload: OfficerRegisterRequest, request: Request) -> Offic
                 password_hash, auth_provider, role, department, designation,
                 jurisdiction, permissions_json, account_status, approval_status,
                 must_rotate_password, created_at, updated_at
-            ) VALUES (?, NULL, ?, ?, ?, 0, ?, 'local', ?, ?, ?, ?, '[]', ?, ?, 0, ?, ?)
+            ) VALUES (?, NULL, ?, ?, ?, ?, ?, 'local', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
                 payload.full_name.strip(),
                 payload.email,
                 payload.phone.strip() if payload.phone else None,
+                bool_false,
                 hash_password(payload.password),
                 Role.INVESTIGATING_OFFICER.value,
                 payload.department.strip(),
@@ -246,6 +250,7 @@ def register_officer(payload: OfficerRegisterRequest, request: Request) -> Offic
                 payload.jurisdiction.strip(),
                 AccountStatus.PENDING.value,
                 ApprovalStatus.PENDING.value,
+                bool_false,
                 now,
                 now,
             ),
@@ -337,6 +342,7 @@ def google_oauth_signin(
                 )
 
             user_id = str(uuid.uuid4())
+            bool_false = db.bool_val(False)
             conn.execute(
                 """
                 INSERT INTO officers (
@@ -344,12 +350,13 @@ def google_oauth_signin(
                     password_hash, auth_provider, external_auth_sub, role,
                     department, designation, jurisdiction, permissions_json,
                     account_status, approval_status, must_rotate_password, created_at, updated_at
-                ) VALUES (?, NULL, ?, ?, NULL, 0, NULL, 'google', ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?, ?)
+                ) VALUES (?, NULL, ?, ?, NULL, ?, NULL, 'google', ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
                     claims["name"],
                     claims["email"],
+                    bool_false,
                     claims["sub"],
                     Role.INVESTIGATING_OFFICER.value,
                     payload.department.strip(),
@@ -357,6 +364,7 @@ def google_oauth_signin(
                     payload.jurisdiction.strip(),
                     AccountStatus.PENDING.value,
                     ApprovalStatus.PENDING.value,
+                    bool_false,
                     now,
                     now,
                 ),
@@ -507,8 +515,8 @@ def rotate_password(
             )
 
         conn.execute(
-            "UPDATE officers SET password_hash = ?, must_rotate_password = 0, updated_at = ? WHERE id = ?",
-            (hash_password(payload.new_password), now, officer.id),
+            "UPDATE officers SET password_hash = ?, must_rotate_password = ?, updated_at = ? WHERE id = ?",
+            (hash_password(payload.new_password), db.bool_val(False), now, officer.id),
         )
         # Revoke all prior sessions on password rotation (session fixation protection).
         revoked = conn.execute(
