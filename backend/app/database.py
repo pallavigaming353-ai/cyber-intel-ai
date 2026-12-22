@@ -232,6 +232,169 @@ CREATE TABLE IF NOT EXISTS investigations (
 
 CREATE INDEX IF NOT EXISTS idx_investigations_owner ON investigations(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_investigations_case_id ON investigations(case_id);
+
+CREATE TABLE IF NOT EXISTS run_id_counters (
+    year INTEGER PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS evidence_id_counters (
+    year INTEGER PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS osint_runs (
+    run_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    requested_by_user_id TEXT NOT NULL REFERENCES officers(id),
+    requested_by_officer_id TEXT NOT NULL,
+    identifier_type TEXT NOT NULL,
+    identifier_value TEXT NOT NULL,
+    lawful_purpose TEXT NOT NULL,
+    providers_requested_json TEXT NOT NULL DEFAULT '[]',
+    use_mock INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (
+        status IN ('pending', 'running', 'completed', 'partial', 'failed', 'cancelled')
+    ),
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    summary_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_osint_runs_case ON osint_runs(case_id);
+
+CREATE TABLE IF NOT EXISTS provider_executions (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES osint_runs(run_id) ON DELETE CASCADE,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    provider_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'live',
+    status TEXT NOT NULL CHECK (
+        status IN ('queued', 'running', 'ok', 'no_data', 'not_configured', 'rate_limited', 'timeout', 'cancelled', 'error')
+    ),
+    error_class TEXT,
+    error_message TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 1,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    observation_count INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_exec_run ON provider_executions(run_id);
+
+CREATE TABLE IF NOT EXISTS osint_observations (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES osint_runs(run_id) ON DELETE CASCADE,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    provider_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL DEFAULT 'live',
+    data_status TEXT NOT NULL CHECK (
+        data_status IN ('found', 'not_found', 'unavailable', 'rate_limited', 'not_configured', 'mock')
+    ),
+    observation_type TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_value TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    raw_payload_json TEXT NOT NULL DEFAULT '{}',
+    normalized_json TEXT NOT NULL DEFAULT '{}',
+    confidence TEXT NOT NULL DEFAULT 'low' CHECK (
+        confidence IN ('high', 'medium', 'low', 'informational')
+    ),
+    confidence_rationale TEXT NOT NULL DEFAULT '',
+    verification_status TEXT NOT NULL DEFAULT 'unverified' CHECK (
+        verification_status IN ('unverified', 'verified', 'rejected')
+    ),
+    freshness_status TEXT NOT NULL DEFAULT 'fresh',
+    limitations TEXT NOT NULL DEFAULT '',
+    evidence_sha256 TEXT,
+    retrieved_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_osint_obs_case ON osint_observations(case_id);
+CREATE INDEX IF NOT EXISTS idx_osint_obs_run ON osint_observations(run_id);
+
+CREATE TABLE IF NOT EXISTS evidence_artifacts (
+    evidence_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    run_id TEXT REFERENCES osint_runs(run_id) ON DELETE SET NULL,
+    observation_id TEXT REFERENCES osint_observations(id) ON DELETE SET NULL,
+    artifact_name TEXT NOT NULL,
+    artifact_type TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    storage_relpath TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    acquisition_method TEXT NOT NULL,
+    collected_by_user_id TEXT NOT NULL REFERENCES officers(id),
+    collected_by_officer_id TEXT NOT NULL,
+    is_duplicate INTEGER NOT NULL DEFAULT 0,
+    duplicate_of_evidence_id TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    acquired_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_evidence_case ON evidence_artifacts(case_id);
+
+CREATE TABLE IF NOT EXISTS intel_entities (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    entity_type TEXT NOT NULL,
+    canonical_value TEXT NOT NULL,
+    display_label TEXT NOT NULL,
+    observation_count INTEGER NOT NULL DEFAULT 1,
+    source_providers_json TEXT NOT NULL DEFAULT '[]',
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    UNIQUE (case_id, entity_type, canonical_value)
+);
+
+CREATE TABLE IF NOT EXISTS intel_relationships (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    src_entity_id TEXT NOT NULL REFERENCES intel_entities(id) ON DELETE CASCADE,
+    dst_entity_id TEXT NOT NULL REFERENCES intel_entities(id) ON DELETE CASCADE,
+    relation_type TEXT NOT NULL,
+    match_strength TEXT NOT NULL CHECK (match_strength IN ('confirmed_exact', 'corroborated', 'possible_lead')),
+    confidence_rationale TEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    supporting_providers_json TEXT NOT NULL DEFAULT '[]',
+    supporting_observation_ids_json TEXT NOT NULL DEFAULT '[]',
+    limitations TEXT NOT NULL DEFAULT '',
+    first_observed_at TEXT NOT NULL,
+    UNIQUE (case_id, src_entity_id, dst_entity_id, relation_type)
+);
+
+CREATE TABLE IF NOT EXISTS timeline_events (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    run_id TEXT REFERENCES osint_runs(run_id) ON DELETE SET NULL,
+    observation_id TEXT REFERENCES osint_observations(id) ON DELETE SET NULL,
+    event_time TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'informational',
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS case_reports (
+    report_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES investigations(case_id) ON DELETE CASCADE,
+    format TEXT NOT NULL CHECK (format IN ('json', 'pdf')),
+    generated_by_user_id TEXT NOT NULL REFERENCES officers(id),
+    generated_by_officer_id TEXT NOT NULL,
+    sha256_hash TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    generated_at TEXT NOT NULL
+);
 """
 
 
@@ -474,6 +637,29 @@ class Database:
         ).fetchone()
         seq = int(row["last_seq"])
         return f"CIA-CASE-{year}-{seq:06d}"
+
+    def _generate_prefixed_id(self, conn: Any, table: str, prefix: str) -> str:
+        if self.dialect == "postgresql":
+            row = conn.execute(
+                "SELECT generate_next_prefixed_id(?, ?) AS gen_id",
+                (table, prefix),
+            ).fetchone()
+            return str(row["gen_id"])
+
+        year = datetime.now(timezone.utc).year
+        conn.execute(
+            f"INSERT INTO {table} (year, last_seq) VALUES (?, 1) "
+            "ON CONFLICT(year) DO UPDATE SET last_seq = last_seq + 1",
+            (year,),
+        )
+        row = conn.execute(f"SELECT last_seq FROM {table} WHERE year = ?", (year,)).fetchone()
+        return f"{prefix}-{year}-{int(row['last_seq']):06d}"
+
+    def generate_next_run_id(self, conn: Any) -> str:
+        return self._generate_prefixed_id(conn, "run_id_counters", "CIA-RUN")
+
+    def generate_next_evidence_id(self, conn: Any) -> str:
+        return self._generate_prefixed_id(conn, "evidence_id_counters", "CIA-EV")
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
         """Create initial Super Admin if no Super Admin exists yet."""

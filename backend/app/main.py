@@ -16,8 +16,10 @@ from fastapi.staticfiles import StaticFiles
 from app.audit import record_audit_event
 from app.config import Settings, get_settings
 from app.database import Database
+from app.evidence.vault import EvidenceVault
+from app.osint.orchestrator import InvestigationOrchestrator
 from app.rbac import get_client_ip
-from app.routers import admin, auth, investigations
+from app.routers import admin, auth, investigations, osint
 from app.security import GoogleVerifierFn, verify_google_id_token
 
 _RATE_LIMITED_AUTH_PATHS = ("/auth/login", "/auth/register", "/auth/oauth/google")
@@ -26,6 +28,8 @@ _RATE_LIMITED_AUTH_PATHS = ("/auth/login", "/auth/register", "/auth/oauth/google
 def create_app(
     settings: Optional[Settings] = None,
     google_verifier: Optional[GoogleVerifierFn] = None,
+    osint_http_client_factory=None,
+    osint_dns_resolver=None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     db = Database(cfg.database_url, officer_id_prefix=cfg.officer_id_prefix)
@@ -58,7 +62,7 @@ def create_app(
     app = FastAPI(
         title=cfg.app_name,
         description="One Platform. Multiple Intelligence Sources. Smarter Investigations.",
-        version="0.2.0-p1",
+        version="0.3.0-p2-osint-engine",
         docs_url="/docs" if cfg.docs_enabled else None,
         redoc_url="/redoc" if cfg.docs_enabled else None,
         openapi_url="/openapi.json" if cfg.docs_enabled else None,
@@ -67,6 +71,18 @@ def create_app(
     app.state.settings = cfg
     app.state.db = db
     app.state.google_verifier = google_verifier or verify_google_id_token
+    app.state.evidence_vault = EvidenceVault(
+        db,
+        vault_dir=cfg.evidence_vault_dir,
+        max_upload_bytes=cfg.evidence_max_upload_bytes,
+    )
+    app.state.osint_orchestrator = InvestigationOrchestrator(
+        settings=cfg,
+        db=db,
+        vault=app.state.evidence_vault,
+        http_client_factory=osint_http_client_factory,
+        dns_resolver=osint_dns_resolver,
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -127,6 +143,7 @@ def create_app(
     app.include_router(auth.router, prefix=cfg.api_prefix)
     app.include_router(admin.router, prefix=cfg.api_prefix)
     app.include_router(investigations.router, prefix=cfg.api_prefix)
+    app.include_router(osint.router, prefix=cfg.api_prefix)
 
     @app.get(f"{cfg.api_prefix}/health", tags=["System"])
     def health() -> dict[str, Any]:
@@ -134,7 +151,7 @@ def create_app(
         return {
             "status": "ok" if db_status.get("ok") else "degraded",
             "service": cfg.app_name,
-            "phase": "1-p1-frontend-postgres",
+            "phase": "2-osint-engine",
             "database_dialect": db_status.get("dialect"),
             "database_ok": bool(db_status.get("ok")),
         }
