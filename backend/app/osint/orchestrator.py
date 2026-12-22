@@ -17,7 +17,11 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
+from concurrent.futures import (
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+    wait as futures_wait,
+)
 from typing import Any, Callable, Optional
 
 import httpx
@@ -264,36 +268,45 @@ class InvestigationOrchestrator:
         max_workers = max(1, min(self.settings.osint_max_concurrency, len(providers)))
         per_provider_timeout = max(5.0, self.settings.osint_http_timeout_seconds * 4.0)
 
+        timed_out_any = False
+        pool = ThreadPoolExecutor(max_workers=max_workers)
         try:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                future_map = {
-                    pool.submit(self._execute_one, p, identifier_type, target, cancel_event): p
-                    for p in providers
-                }
-                for fut in as_completed(future_map):
-                    provider = future_map[fut]
-                    try:
-                        res = fut.result(timeout=per_provider_timeout)
-                    except FuturesTimeoutError:
-                        res = ProviderResult(
-                            provider_name=provider.name,
-                            category=provider.category.value,
-                            status=ExecutionStatus.TIMEOUT,
-                            source_type=provider.source_type,
-                            error_class=ErrorClass.TIMEOUT,
-                            error_message=f"Provider exceeded {per_provider_timeout:.0f}s timeout.",
-                        )
-                    except Exception as exc:
-                        res = ProviderResult(
-                            provider_name=provider.name,
-                            category=provider.category.value,
-                            status=ExecutionStatus.ERROR,
-                            source_type=provider.source_type,
-                            error_class=ErrorClass.UPSTREAM_ERROR,
-                            error_message=str(exc)[:200],
-                        )
-                    results.append(res)
+            future_map = {
+                pool.submit(self._execute_one, p, identifier_type, target, cancel_event): p
+                for p in providers
+            }
+            done, not_done = futures_wait(future_map.keys(), timeout=per_provider_timeout)
+            for fut in done:
+                provider = future_map[fut]
+                try:
+                    res = fut.result()
+                except Exception as exc:
+                    res = ProviderResult(
+                        provider_name=provider.name,
+                        category=provider.category.value,
+                        status=ExecutionStatus.ERROR,
+                        source_type=provider.source_type,
+                        error_class=ErrorClass.UPSTREAM_ERROR,
+                        error_message=str(exc)[:200],
+                    )
+                results.append(res)
+            for fut in not_done:
+                timed_out_any = True
+                provider = future_map[fut]
+                cancel_event.set()
+                fut.cancel()
+                results.append(
+                    ProviderResult(
+                        provider_name=provider.name,
+                        category=provider.category.value,
+                        status=ExecutionStatus.TIMEOUT,
+                        source_type=provider.source_type,
+                        error_class=ErrorClass.TIMEOUT,
+                        error_message=f"Provider exceeded {per_provider_timeout:.1f}s timeout.",
+                    )
+                )
         finally:
+            pool.shutdown(wait=not timed_out_any, cancel_futures=timed_out_any)
             with self._cancel_lock:
                 self._cancel_events.pop(run_id, None)
 
@@ -397,12 +410,10 @@ class InvestigationOrchestrator:
 
             if cancelled_count == len(results) and results:
                 final_status = "cancelled"
-            elif ok_count > 0 and err_count == 0:
+            elif (ok_count > 0 or no_data_count > 0) and err_count == 0 and unconf_count == 0:
                 final_status = "completed"
             elif (ok_count > 0 or no_data_count > 0) and (err_count > 0 or unconf_count > 0):
                 final_status = "partial"
-            elif no_data_count > 0 and err_count == 0:
-                final_status = "completed"
             elif err_count == 0 and unconf_count > 0:
                 final_status = "partial"
             else:

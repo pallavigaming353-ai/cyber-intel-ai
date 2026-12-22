@@ -17,3 +17,9 @@ In `main @ 86fdff3`, SQLite created `case_id_counters` and `generate_next_case_i
 
 - Multi-cell HQ/Cyber Cell governance (`005` in Draft PR #1) — deferred to P3+ pending PostgreSQL RLS design.
 - Advanced intelligence engine / knowledge graph (`006` in Draft PR #1) — deferred to P3+ pending worker binary packaging and Redis/DB nonce wiring.
+
+## Migration 003 (`003_osint_intelligence_engine.sql`) — PostgreSQL 15 Verification
+- **Clean install:** Applies `run_id_counters`, `evidence_id_counters`, `generate_next_prefixed_id()`, `osint_runs`, `provider_executions`, `osint_observations`, `evidence_artifacts`, `intel_entities`, `intel_relationships`, `timeline_events`, and `case_reports`.
+- **Repeat execution (idempotent):** Second `init_schema()` call returns `[]` with zero errors.
+- **Transaction rollback:** Mid-transaction exception rolls back all writes (`run_id_counters` row count `0`).
+- **Manual rollback script:** `backend/migrations/rollback/003_osint_intelligence_engine_down.sql` (never auto-executed) drops only P2 tables/function and removes `003` from `schema_migrations`, leaving P0/P1 tables (`investigations`, `officers`, `audit_logs`, etc.) intact. Re-running `init_schema()` cleanly re-applies `003`.

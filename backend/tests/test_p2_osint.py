@@ -549,21 +549,127 @@ class OSINTWorkflowAPITests(unittest.TestCase):
                 ev_dl_tamper = client.get(f"/api/v1/investigations/{case_id}/evidence/{ev1_data['evidence_id']}/download", headers=owner_headers)
                 self.assertEqual(ev_dl_tamper.status_code, 409)
 
-                # Cross-case isolation: unrelated officer denied (403) on ALL case-scoped P2 endpoints
+                # Cross-case isolation: unrelated officer denied (403) on ALL case-scoped P2 GET/POST/PATCH endpoints
                 for path in (
                     f"/api/v1/investigations/{case_id}/osint/runs",
+                    f"/api/v1/investigations/{case_id}/osint/runs/{run_data['run_id']}",
                     f"/api/v1/investigations/{case_id}/observations",
                     f"/api/v1/investigations/{case_id}/evidence",
+                    f"/api/v1/investigations/{case_id}/evidence/{ev1_data['evidence_id']}/verify",
+                    f"/api/v1/investigations/{case_id}/evidence/{ev1_data['evidence_id']}/download",
                     f"/api/v1/investigations/{case_id}/graph",
                     f"/api/v1/investigations/{case_id}/timeline",
                     f"/api/v1/investigations/{case_id}/reports/json",
                     f"/api/v1/investigations/{case_id}/reports/pdf",
                 ):
                     deny = client.get(path, headers=other_headers)
-                    self.assertEqual(deny.status_code, 403, f"Expected 403 for {path}, got {deny.status_code}")
+                    self.assertEqual(deny.status_code, 403, f"Expected 403 for GET {path}, got {deny.status_code}")
+
+                for path, body in (
+                    (f"/api/v1/investigations/{case_id}/osint/runs", {"providers": ["domain_rdap"]}),
+                    (f"/api/v1/investigations/{case_id}/osint/runs/{run_data['run_id']}/cancel", None),
+                    (f"/api/v1/investigations/{case_id}/osint/runs/{run_data['run_id']}/retry", None),
+                    (
+                        f"/api/v1/investigations/{case_id}/evidence",
+                        {
+                            "artifact_name": "unauth.txt",
+                            "artifact_type": "public_note",
+                            "content_type": "text/plain",
+                            "content_text": "Should be denied",
+                            "source_name": "Unauth",
+                        },
+                    ),
+                ):
+                    deny_post = client.post(path, headers=other_headers, json=body)
+                    self.assertEqual(deny_post.status_code, 403, f"Expected 403 for POST {path}, got {deny_post.status_code}")
+
+                deny_patch = client.patch(
+                    f"/api/v1/investigations/{case_id}/observations/{obs_id}/verify",
+                    headers=other_headers,
+                    json={"verification_status": "rejected", "note": "Cross-case attempt"},
+                )
+                self.assertEqual(deny_patch.status_code, 403)
+
+                # Confirm security alerts were emitted for unauthorized cross-case attempts
+                with app.state.db.connection() as conn:
+                    alert_count = conn.execute(
+                        "SELECT COUNT(*) AS c FROM audit_logs WHERE action = 'investigation.unauthorized_case_access' AND severity = 'security_alert'"
+                    ).fetchone()["c"]
+                self.assertGreaterEqual(int(alert_count), 15)
 
                 # Audit hash chain intact
                 self.assertTrue(verify_audit_chain(app.state.db)["valid"])
+
+    def test_02_timeout_unavailable_partial_and_failed_states(self) -> None:
+        def flaky_handler(request: httpx.Request) -> httpx.Response:
+            host = (request.headers.get("host") or request.url.host or "").split(":")[0].lower()
+            if host == "crt.sh":
+                raise httpx.ReadTimeout("Simulated upstream timeout", request=request)
+            if host == "rdap.org" and "/domain/" in str(request.url):
+                return httpx.Response(200, json={"ldhName": "EXAMPLE.COM", "nameservers": [], "events": [], "entities": []})
+            return httpx.Response(503, text="Service Unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = _make_settings(f"sqlite:///{tmp}/states.db", f"{tmp}/vault")
+            transport = httpx.MockTransport(flaky_handler)
+            app = create_app(
+                settings,
+                osint_http_client_factory=lambda: httpx.Client(transport=transport, follow_redirects=False),
+                osint_dns_resolver=_public_dns_resolver,
+            )
+            with TestClient(app) as client:
+                admin_login = client.post(
+                    "/api/v1/auth/login",
+                    json={"email": settings.bootstrap_super_admin_email, "password": settings.bootstrap_super_admin_password},
+                )
+                assert admin_login.status_code == 200
+                hdr = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+                case_id = client.post(
+                    "/api/v1/investigations",
+                    headers=hdr,
+                    json={
+                        "case_reference": "STATE-TEST-001",
+                        "title": "Provider Error/Timeout/Partial States",
+                        "identifier_type": "domain",
+                        "identifier_value": "example.com",
+                        "lawful_purpose": "Automated verification of timeout, unavailable, partial, and failed states.",
+                    },
+                ).json()["case_id"]
+
+                # 1. Partial: rdap OK + ct timeout
+                r_partial_to = client.post(
+                    f"/api/v1/investigations/{case_id}/osint/runs",
+                    headers=hdr,
+                    json={"providers": ["domain_rdap", "domain_ct"]},
+                )
+                self.assertEqual(r_partial_to.status_code, 201, r_partial_to.text)
+                d_to = r_partial_to.json()
+                self.assertEqual(d_to["status"], "partial")
+                exec_to = {e["provider_name"]: e for e in d_to["provider_executions"]}
+                self.assertEqual(exec_to["domain_rdap"]["status"], "ok")
+                self.assertEqual(exec_to["domain_ct"]["status"], "error")
+                self.assertEqual(exec_to["domain_ct"]["error_class"], "upstream_error")
+
+                # 2. Partial: rdap OK + key-gated threat_virustotal not_configured (MUST be partial, NOT completed)
+                r_partial_nc = client.post(
+                    f"/api/v1/investigations/{case_id}/osint/runs",
+                    headers=hdr,
+                    json={"providers": ["domain_rdap", "threat_virustotal"]},
+                )
+                self.assertEqual(r_partial_nc.status_code, 201, r_partial_nc.text)
+                d_nc = r_partial_nc.json()
+                self.assertEqual(d_nc["status"], "partial")
+                exec_nc = {e["provider_name"]: e for e in d_nc["provider_executions"]}
+                self.assertEqual(exec_nc["threat_virustotal"]["status"], "not_configured")
+
+                # 3. Failed: only unavailable provider (crt.sh timeout) -> failed
+                r_failed = client.post(
+                    f"/api/v1/investigations/{case_id}/osint/runs",
+                    headers=hdr,
+                    json={"providers": ["domain_ct"]},
+                )
+                self.assertEqual(r_failed.status_code, 201, r_failed.text)
+                self.assertEqual(r_failed.json()["status"], "failed")
 
 
 @unittest.skipUnless(RUN_LIVE, "Set RUN_LIVE_OSINT_TESTS=1 to run live public-source smoke tests.")
@@ -749,6 +855,54 @@ class LivePostgres15P2OSINTTests(unittest.TestCase):
                 rp = client.get(f"/api/v1/investigations/{case_id}/reports/pdf", headers=hdr)
                 self.assertEqual(rp.status_code, 200)
                 self.assertTrue(rp.content.startswith(b"%PDF-1.4"))
+
+    def test_02_migration_003_idempotency_rollback_and_tx_rollback(self) -> None:
+        db = Database(PG_URL, pool_min_size=1, pool_max_size=4)
+        try:
+            # 1. Repeat execution (idempotency): returns empty list of newly applied migrations
+            db.init_schema()
+            applied_again = db.init_schema()
+            self.assertEqual(applied_again, [], f"Expected idempotent re-run, got {applied_again}")
+
+            # 2. Transaction rollback leaves zero partial rows in osint_runs
+            with self.assertRaises(RuntimeError):
+                with db.connection() as conn:
+                    conn.execute(
+                        "INSERT INTO run_id_counters (year, last_seq) VALUES (2099, 1)"
+                    )
+                    raise RuntimeError("Simulated mid-transaction failure")
+            with db.connection() as conn:
+                cnt = conn.execute("SELECT COUNT(*) AS c FROM run_id_counters WHERE year = 2099").fetchone()["c"]
+            self.assertEqual(int(cnt), 0)
+
+            # 3. Manual rollback script drops ONLY P2 tables and removes 003 from schema_migrations
+            rollback_sql = (
+                BACKEND_DIR / "migrations" / "rollback" / "003_osint_intelligence_engine_down.sql"
+            ).read_text(encoding="utf-8")
+            with db.connection() as conn:
+                conn.execute(rollback_sql)
+                still_exists = conn.execute(
+                    "SELECT COUNT(*) AS c FROM information_schema.tables "
+                    "WHERE table_schema = 'public' AND table_name = 'osint_runs'"
+                ).fetchone()["c"]
+                core_exists = conn.execute(
+                    "SELECT COUNT(*) AS c FROM information_schema.tables "
+                    "WHERE table_schema = 'public' AND table_name = 'investigations'"
+                ).fetchone()["c"]
+            self.assertEqual(int(still_exists), 0)
+            self.assertEqual(int(core_exists), 1)
+
+            # 4. Re-applying migrations cleanly restores 003
+            reapplied = db.init_schema()
+            self.assertEqual(reapplied, ["003_osint_intelligence_engine.sql"])
+            with db.connection() as conn:
+                restored = conn.execute(
+                    "SELECT COUNT(*) AS c FROM information_schema.tables "
+                    "WHERE table_schema = 'public' AND table_name = 'osint_runs'"
+                ).fetchone()["c"]
+            self.assertEqual(int(restored), 1)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":
