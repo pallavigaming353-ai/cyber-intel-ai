@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator
+
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,63}$")
 
 
 class Role(str, Enum):
@@ -14,6 +17,16 @@ class Role(str, Enum):
     SENIOR_OFFICER = "senior_officer"
     INVESTIGATING_OFFICER = "investigating_officer"
     AUDITOR = "auditor"
+
+
+# Strict numeric hierarchy used to block peer/upward account management (SEC-04 / NEW-02).
+ROLE_RANK: dict[Role, int] = {
+    Role.SUPER_ADMIN: 100,
+    Role.ADMIN: 80,
+    Role.SENIOR_OFFICER: 50,
+    Role.INVESTIGATING_OFFICER: 30,
+    Role.AUDITOR: 20,
+}
 
 
 class AccountStatus(str, Enum):
@@ -41,7 +54,10 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
         "admin:audit:verify",
         "investigations:read_all",
         "investigations:create",
+        "investigations:read_own",
+        "investigations:read_department",
         "osint:run",
+        "evidence:manage",
         "reports:export",
     ],
     Role.ADMIN: [
@@ -79,6 +95,10 @@ ROLE_DEFAULT_PERMISSIONS: dict[Role, list[str]] = {
     ],
 }
 
+ALL_PERMISSIONS: frozenset[str] = frozenset(
+    perm for perms in ROLE_DEFAULT_PERMISSIONS.values() for perm in perms
+)
+
 
 # ---------------------------------------------------------------------------
 # Auth Request / Response Schemas
@@ -97,7 +117,7 @@ class OfficerRegisterRequest(BaseModel):
     @classmethod
     def validate_email(cls, v: str) -> str:
         cleaned = v.strip().lower()
-        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+        if not _EMAIL_RE.match(cleaned) or ".." in cleaned:
             raise ValueError("Invalid email address format")
         return cleaned
 
@@ -119,6 +139,11 @@ class LoginRequest(BaseModel):
         return v.strip().lower()
 
 
+class RotatePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=12, max_length=128)
+
+
 class OfficerProfile(BaseModel):
     id: str
     officer_id: Optional[str]
@@ -137,6 +162,7 @@ class OfficerProfile(BaseModel):
     approved_by: Optional[str]
     approved_at: Optional[str]
     rejection_reason: Optional[str]
+    must_rotate_password: bool = False
     created_at: str
     last_login_at: Optional[str]
 
@@ -182,8 +208,12 @@ class SuspendOfficerRequest(BaseModel):
     reason: str = Field(..., min_length=5, max_length=500)
 
 
+class ReactivateOfficerRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+
+
 # ---------------------------------------------------------------------------
-# Phase 1 Investigation Scaffold Schemas
+# Investigation Schemas
 # ---------------------------------------------------------------------------
 
 class IdentifierType(str, Enum):
@@ -196,12 +226,29 @@ class IdentifierType(str, Enum):
     OTHER = "other"
 
 
+class CaseStatus(str, Enum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    CLOSED = "closed"
+    ARCHIVED = "archived"
+
+
 class CreateInvestigationRequest(BaseModel):
     case_reference: str = Field(..., min_length=3, max_length=120)
     title: str = Field(..., min_length=3, max_length=200)
     lawful_purpose: str = Field(..., min_length=10, max_length=1000)
     identifier_type: IdentifierType
     identifier_value: str = Field(..., min_length=2, max_length=300)
+
+
+class UpdateInvestigationRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=3, max_length=200)
+    lawful_purpose: Optional[str] = Field(default=None, min_length=10, max_length=1000)
+    status: Optional[CaseStatus] = None
+
+
+class ShareInvestigationRequest(BaseModel):
+    officer_user_ids: list[str] = Field(..., max_length=50)
 
 
 class InvestigationRecord(BaseModel):
@@ -215,6 +262,7 @@ class InvestigationRecord(BaseModel):
     status: str
     owner_user_id: str
     owner_officer_id: str
+    shared_with: list[str] = Field(default_factory=list)
     created_at: str
 
 

@@ -1,7 +1,8 @@
-"""Database initialization, schema triggers, and atomic Officer ID generation.
+"""Database initialization, schema triggers, and atomic ID generation.
 
 Uses SQLite for local development and automated testing, mirroring the exact
-constraints and triggers defined in migrations/001_phase1_foundation.sql for PostgreSQL.
+constraints and triggers defined in migrations/001_phase1_foundation.sql and
+migrations/002_p0_security_hardening.sql for PostgreSQL.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from typing import Iterator
 from app.config import Settings
 from app.models import AccountStatus, ApprovalStatus, ROLE_DEFAULT_PERMISSIONS, Role
 from app.security import hash_password
+
+_PLACEHOLDER_PREFIXES = ("REPLACE_WITH", "CHANGEME", "CHANGE_ME", "YOUR_")
 
 
 def utc_now_iso() -> str:
@@ -63,6 +66,7 @@ CREATE TABLE IF NOT EXISTS officers (
     approved_by TEXT REFERENCES officers(id),
     approved_at TEXT,
     rejection_reason TEXT,
+    must_rotate_password INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_login_at TEXT
@@ -93,6 +97,22 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    email TEXT PRIMARY KEY,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    last_failed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS request_nonces (
+    nonce TEXT PRIMARY KEY,
+    scope TEXT NOT NULL DEFAULT 'worker',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_request_nonces_expires_at ON request_nonces(expires_at);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,6 +171,8 @@ CREATE INDEX IF NOT EXISTS idx_investigations_case_id ON investigations(case_id)
 class Database:
     """Thread-safe SQLite database manager with atomic ID generation."""
 
+    dialect = "sqlite"
+
     def __init__(self, database_url: str, officer_id_prefix: str = "CIA-OFF") -> None:
         self.database_url = database_url
         self.officer_id_prefix = officer_id_prefix
@@ -165,19 +187,21 @@ class Database:
 
     @staticmethod
     def _resolve_sqlite_path(url: str) -> str:
-        if url.startswith("sqlite:///"):
-            return url[len("sqlite:///"):]
         if url == "sqlite:///:memory:":
             return ":memory:"
+        if url.startswith("sqlite:///"):
+            return url[len("sqlite:///"):]
         raise ValueError(
-            "Phase 1 local runner supports sqlite:/// URLs. "
-            "For PostgreSQL, apply backend/migrations/001_phase1_foundation.sql and use psycopg."
+            "P0 runtime on main supports sqlite:/// URLs. "
+            "For PostgreSQL, apply backend/migrations/001_phase1_foundation.sql and "
+            "002_p0_security_hardening.sql; full psycopg runtime pooling is scheduled for P1."
         )
 
     def _open_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        conn = sqlite3.connect(self._db_path, timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 10000;")
         if self._db_path != ":memory:":
             conn.execute("PRAGMA journal_mode = WAL;")
         return conn
@@ -186,8 +210,12 @@ class Database:
     def connection(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
             if self._memory_conn is not None:
-                yield self._memory_conn
-                self._memory_conn.commit()
+                try:
+                    yield self._memory_conn
+                    self._memory_conn.commit()
+                except Exception:
+                    self._memory_conn.rollback()
+                    raise
             else:
                 conn = self._open_connection()
                 try:
@@ -202,6 +230,15 @@ class Database:
     def init_schema(self) -> None:
         with self.connection() as conn:
             conn.executescript(SQLITE_SCHEMA_SQL)
+            # Non-destructive upgrade for existing local SQLite databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(officers)").fetchall()
+            }
+            if "must_rotate_password" not in cols:
+                conn.execute(
+                    "ALTER TABLE officers ADD COLUMN must_rotate_password INTEGER NOT NULL DEFAULT 0"
+                )
 
     def generate_next_officer_id(self, conn: sqlite3.Connection) -> str:
         """Collision-resistant atomic sequential Officer ID (e.g. CIA-OFF-2026-000001)."""
@@ -232,7 +269,12 @@ class Database:
         return f"CIA-CASE-{year}-{seq:06d}"
 
     def bootstrap_super_admin(self, settings: Settings) -> dict | None:
-        """Create initial Super Admin if no Super Admin exists yet."""
+        """Create initial Super Admin if no Super Admin exists yet.
+
+        Enforces strict non-empty, non-placeholder password (>= 12 chars) on empty DB
+        and sets `must_rotate_password = 1` when required by configuration (always True
+        outside development/testing).
+        """
         with self.connection() as conn:
             existing = conn.execute(
                 "SELECT id FROM officers WHERE role = ? LIMIT 1",
@@ -241,6 +283,21 @@ class Database:
             if existing:
                 return None
 
+            pwd = (settings.bootstrap_super_admin_password or "").strip()
+            upper = pwd.upper()
+            if (
+                not pwd
+                or len(pwd) < 12
+                or any(upper.startswith(p) for p in _PLACEHOLDER_PREFIXES)
+            ):
+                raise RuntimeError(
+                    "Initial Super Admin bootstrap required: database has no Super Admin "
+                    "and BOOTSTRAP_SUPER_ADMIN_PASSWORD is missing, shorter than 12 characters, "
+                    "or a placeholder value. Set BOOTSTRAP_SUPER_ADMIN_PASSWORD for first-time "
+                    "initialization, rotate it immediately on login, and remove it afterwards."
+                )
+
+            must_rotate = 1 if settings.bootstrap_must_rotate_password else 0
             now = utc_now_iso()
             user_id = str(uuid.uuid4())
             officer_id = self.generate_next_officer_id(conn)
@@ -251,8 +308,8 @@ class Database:
                     id, officer_id, full_name, email, phone, phone_verified,
                     password_hash, auth_provider, role, department, designation,
                     jurisdiction, permissions_json, account_status, approval_status,
-                    approved_by, approved_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    approved_by, approved_at, must_rotate_password, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -261,7 +318,7 @@ class Database:
                     settings.bootstrap_super_admin_email.strip().lower(),
                     None,
                     0,
-                    hash_password(settings.bootstrap_super_admin_password),
+                    hash_password(pwd),
                     "local",
                     Role.SUPER_ADMIN.value,
                     "Cyber Crime Headquarters",
@@ -272,6 +329,7 @@ class Database:
                     ApprovalStatus.APPROVED.value,
                     user_id,
                     now,
+                    must_rotate,
                     now,
                     now,
                 ),
@@ -280,4 +338,5 @@ class Database:
                 "id": user_id,
                 "officer_id": officer_id,
                 "email": settings.bootstrap_super_admin_email.strip().lower(),
+                "must_rotate_password": bool(must_rotate),
             }

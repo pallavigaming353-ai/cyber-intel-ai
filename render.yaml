@@ -1,0 +1,36 @@
+# Render Blueprint for staging review (NOT authorized for production deployment yet).
+# Uses the hardened non-root Dockerfile and strict env-driven security defaults.
+services:
+  - type: web
+    name: cyber-intel-ai-staging
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: staging
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: DOCS_ENABLED
+        value: "false"
+      - key: BOOTSTRAP_SUPER_ADMIN_EMAIL
+        sync: false
+      - key: BOOTSTRAP_SUPER_ADMIN_PASSWORD
+        sync: false
+      - key: BOOTSTRAP_MUST_ROTATE_PASSWORD
+        value: "true"
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TRUSTED_PROXY_CIDRS
+        sync: false
+      - key: AUDIT_HMAC_KEY
+        sync: false

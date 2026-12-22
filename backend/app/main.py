@@ -1,4 +1,4 @@
-"""CYBER INTEL AI — FastAPI Application Entrypoint."""
+"""CYBER INTEL AI — FastAPI Application Entrypoint (P0 Security Hardened)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,16 @@ from typing import Optional
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.audit import record_audit_event
 from app.config import Settings, get_settings
 from app.database import Database
+from app.rbac import get_client_ip
 from app.routers import admin, auth, investigations
 from app.security import GoogleVerifierFn, verify_google_id_token
+
+_RATE_LIMITED_AUTH_PATHS = ("/auth/login", "/auth/register", "/auth/oauth/google")
 
 
 def create_app(
@@ -37,13 +41,19 @@ def create_app(
                 severity="info",
                 target_type="officer",
                 target_id=bootstrapped["id"],
-                details={"email": bootstrapped["email"]},
+                details={
+                    "email": bootstrapped["email"],
+                    "must_rotate_password": bootstrapped["must_rotate_password"],
+                },
             )
 
     app = FastAPI(
         title=cfg.app_name,
         description="One Platform. Multiple Intelligence Sources. Smarter Investigations.",
-        version="0.1.0-phase1",
+        version="0.1.1-p0-hardened",
+        docs_url="/docs" if cfg.docs_enabled else None,
+        redoc_url="/redoc" if cfg.docs_enabled else None,
+        openapi_url="/openapi.json" if cfg.docs_enabled else None,
     )
     app.state.settings = cfg
     app.state.db = db
@@ -55,17 +65,28 @@ def create_app(
         allow_origins=list(cfg.cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", cfg.csrf_header_name],
     )
 
-    # Simple sliding-window rate limiter on /auth endpoints
+    # Bounded sliding-window rate limiter on credential-submitting auth endpoints only
     auth_hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def _prune_auth_hits(now: float) -> None:
+        if len(auth_hits) <= cfg.rate_limit_max_tracked_ips:
+            return
+        stale = [ip for ip, win in auth_hits.items() if not win or now - win[-1] > 60.0]
+        for ip in stale:
+            auth_hits.pop(ip, None)
+        while len(auth_hits) > cfg.rate_limit_max_tracked_ips:
+            auth_hits.pop(next(iter(auth_hits)), None)
 
     @app.middleware("http")
     async def security_headers_and_rate_limit(request: Request, call_next) -> Response:
-        if request.url.path.startswith(f"{cfg.api_prefix}/auth/"):
-            ip = request.client.host if request.client else "unknown"
+        rel_path = request.url.path
+        if any(rel_path == f"{cfg.api_prefix}{suffix}" for suffix in _RATE_LIMITED_AUTH_PATHS):
+            ip = get_client_ip(request)
             now = time.time()
+            _prune_auth_hits(now)
             window = auth_hits[ip]
             while window and now - window[0] > 60.0:
                 window.popleft()
@@ -80,7 +101,20 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'"
+        )
+        if not cfg.is_dev_like or request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
     # Routers
@@ -93,19 +127,33 @@ def create_app(
         return {
             "status": "ok",
             "service": cfg.app_name,
-            "phase": "1-foundation",
+            "phase": "1-p0-hardened",
         }
 
-    # Serve standalone dark intelligence dashboard UI if present
-    ui_index = Path(__file__).resolve().parent / "static" / "index.html"
+    # Serve standalone hardened dark intelligence dashboard UI
+    static_dir = Path(__file__).resolve().parent / "static"
+    ui_index = static_dir / "index.html"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     @app.get("/", include_in_schema=False)
     def serve_dashboard():
         if ui_index.exists():
             return FileResponse(ui_index)
-        return {"service": cfg.app_name, "docs": "/docs", "health": f"{cfg.api_prefix}/health"}
+        return {"service": cfg.app_name, "health": f"{cfg.api_prefix}/health"}
 
     return app
 
 
-app = create_app()
+_default_app: Optional[FastAPI] = None
+
+
+def __getattr__(name: str):
+    """Lazily create `app` for `uvicorn app.main:app` so importing `create_app` in tests
+    never triggers default-env bootstrap."""
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

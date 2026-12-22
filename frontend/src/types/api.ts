@@ -25,6 +25,7 @@ export interface OfficerProfile {
   approved_by: string | null;
   approved_at: string | null;
   rejection_reason: string | null;
+  must_rotate_password: boolean;
   created_at: string;
   last_login_at: string | null;
 }
@@ -47,5 +48,6 @@ export interface InvestigationRecord {
   status: string;
   owner_user_id: string;
   owner_officer_id: string;
+  shared_with: string[];
   created_at: string;
 }
