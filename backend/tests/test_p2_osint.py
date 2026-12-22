@@ -666,6 +666,24 @@ class LivePublicOSINTSmokeTests(unittest.TestCase):
 @unittest.skipUnless(PG_URL, "Set TEST_POSTGRES_URL to run live PostgreSQL 15 P2 OSINT tests.")
 class LivePostgres15P2OSINTTests(unittest.TestCase):
     def test_01_postgres_migration_003_full_workflow_and_concurrent_ids(self) -> None:
+        # Ensure clean slate independent of prior PG tests (e.g., test_14 in CI)
+        reset_db = Database(PG_URL, pool_min_size=1, pool_max_size=4)
+        reset_db.init_schema()
+        with reset_db.connection() as conn:
+            conn.execute(
+                "TRUNCATE TABLE case_reports, timeline_events, intel_relationships, intel_entities, "
+                "evidence_artifacts, osint_observations, provider_executions, osint_runs, "
+                "investigations, sessions, login_attempts, request_nonces, officers RESTART IDENTITY CASCADE"
+            )
+            conn.execute("TRUNCATE TABLE officer_id_counters, case_id_counters, run_id_counters, evidence_id_counters")
+            conn.execute("DROP TRIGGER IF EXISTS trg_audit_no_update ON audit_logs")
+            conn.execute("TRUNCATE TABLE audit_logs RESTART IDENTITY")
+            conn.execute(
+                "CREATE TRIGGER trg_audit_no_update BEFORE UPDATE OR DELETE ON audit_logs "
+                "FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_tampering()"
+            )
+        reset_db.close()
+
         with tempfile.TemporaryDirectory() as tmp:
             settings = _make_settings(PG_URL, f"{tmp}/pgvault")
             transport = _build_mock_transport(ct_status=200)
