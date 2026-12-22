@@ -240,3 +240,62 @@ def safe_outbound_get(
             },
             None,
         )
+
+
+def safe_get_json(
+    http_client: httpx.Client,
+    url: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    headers: Optional[dict[str, str]] = None,
+    timeout: float = 10.0,
+    max_bytes: int = 524288,
+    max_redirects: int = MAX_SAFE_REDIRECTS,
+    dns_resolver: Optional[Callable[[str, int], list[str]]] = None,
+) -> tuple[str, Optional[dict[str, Any]], Optional[str]]:
+    """SSRF-safe JSON GET wrapper returning `(outcome, result_dict, error_detail)`.
+
+    `outcome` is one of: `ok`, `not_found`, `rate_limited`, `auth_error`,
+    `ssrf_blocked`, `unavailable`, `invalid_json`.
+    """
+    req_headers = {"Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+
+    outcome, payload, err = safe_outbound_get(
+        http_client,
+        url,
+        params=params,
+        headers=req_headers,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        max_redirects=max_redirects,
+        dns_resolver=dns_resolver,
+    )
+    if outcome != "ok" or payload is None:
+        return outcome, None, err
+
+    status_code = int(payload["status_code"])
+    if status_code == 404:
+        return "not_found", payload, None
+    if status_code == 429:
+        return "rate_limited", payload, "Upstream provider rate limit reached (HTTP 429)"
+    if status_code in (401, 403):
+        if payload["headers"].get("x-ratelimit-remaining") == "0":
+            return "rate_limited", payload, "Upstream provider rate limit exhausted"
+        return "auth_error", payload, f"Upstream access restricted or unauthorized (HTTP {status_code})"
+    if status_code >= 500:
+        return "unavailable", payload, f"Upstream server error (HTTP {status_code})"
+    if status_code >= 400:
+        return "unavailable", payload, f"Upstream client error (HTTP {status_code})"
+
+    import json as _json
+
+    try:
+        parsed = _json.loads(payload["text"] or "null")
+    except ValueError:
+        return "invalid_json", payload, "Upstream returned invalid JSON response"
+
+    payload["json"] = parsed
+    return "ok", payload, None
+

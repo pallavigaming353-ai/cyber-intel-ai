@@ -165,6 +165,41 @@ class Settings:
     worker_shared_secret: str = field(
         default_factory=lambda: os.getenv("WORKER_SHARED_SECRET", "")
     )
+    # P2 OSINT Engine configuration (server-side ONLY; NEVER exposed to frontend)
+    osint_http_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("OSINT_HTTP_TIMEOUT_SECONDS", "10.0"))
+    )
+    osint_max_concurrency: int = field(
+        default_factory=lambda: int(os.getenv("OSINT_MAX_CONCURRENCY", "6"))
+    )
+    osint_max_retries: int = field(
+        default_factory=lambda: int(os.getenv("OSINT_MAX_RETRIES", "1"))
+    )
+    osint_tool_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("OSINT_TOOL_TIMEOUT_SECONDS", "45.0"))
+    )
+    osint_tool_max_output_bytes: int = field(
+        default_factory=lambda: int(os.getenv("OSINT_TOOL_MAX_OUTPUT_BYTES", "524288"))
+    )
+    osint_rate_limit_per_minute: int = field(
+        default_factory=lambda: int(os.getenv("OSINT_RATE_LIMIT_PER_MINUTE", "20"))
+    )
+    evidence_vault_dir: str = field(
+        default_factory=lambda: os.getenv("EVIDENCE_VAULT_DIR", "./data/evidence_vault")
+    )
+    evidence_max_upload_bytes: int = field(
+        default_factory=lambda: int(os.getenv("EVIDENCE_MAX_UPLOAD_BYTES", "5242880"))
+    )
+    # Optional third-party API keys (all zero-mandatory; providers mark not_configured when absent)
+    hibp_api_key: str = field(default_factory=lambda: os.getenv("HIBP_API_KEY", "").strip())
+    ipinfo_token: str = field(default_factory=lambda: os.getenv("IPINFO_TOKEN", "").strip())
+    abuseipdb_api_key: str = field(default_factory=lambda: os.getenv("ABUSEIPDB_API_KEY", "").strip())
+    virustotal_api_key: str = field(default_factory=lambda: os.getenv("VIRUSTOTAL_API_KEY", "").strip())
+    greynoise_api_key: str = field(default_factory=lambda: os.getenv("GREYNOISE_API_KEY", "").strip())
+    otx_api_key: str = field(default_factory=lambda: os.getenv("OTX_API_KEY", "").strip())
+    urlscan_api_key: str = field(default_factory=lambda: os.getenv("URLSCAN_API_KEY", "").strip())
+    google_cse_api_key: str = field(default_factory=lambda: os.getenv("GOOGLE_CSE_API_KEY", "").strip())
+    google_cse_cx: str = field(default_factory=lambda: os.getenv("GOOGLE_CSE_CX", "").strip())
     # OpenAPI docs toggle (disabled in production unless explicitly enabled)
     docs_enabled: bool | None = field(default=None)
 
