@@ -76,3 +76,26 @@ Phone OTP is **never free at production scale**—especially for Indian mobile n
    - Approximate IP geolocation is explicitly labelled as network-level, never physical suspect location.
    - Never auto-classifies any individual as a criminal based on OSINT matches.
    - Evidence records preserve SHA-256 hashes, timestamps, and collection methods separately from AI summaries to align with digital evidence integrity standards (Section 63, Bharatiya Sakshya Adhiniyam, 2023).
+
+---
+
+## P2 OSINT Intelligence Engine Addendum (`feature/p2-osint-engine`)
+
+```text
+React Workspace (ProvidersPage / CaseWorkspacePage)
+        │  HttpOnly Cookie + X-CSRF-Token (or CLI Bearer)
+        ▼
+FastAPI Router: /api/v1/osint/* & /api/v1/investigations/{case_id}/*
+        │  _load_authorized_case() + RBAC + audit alerts
+        ▼
+InvestigationOrchestrator (ThreadPoolExecutor, timeouts, retries, cancel, rate limit)
+   ├── ProviderRegistry (25 adapters: live keyless, key-gated, CLI, explicit mock)
+   ├── ControlledToolRunner (6-tool allowlist, shell=False, safe env, byte cap)
+   ├── safe_get_json() (hop-0 + redirect DNS pinning, cross-origin header stripping)
+   ├── EvidenceVault (SHA-256 content-addressed blobs, 0o444, duplicate & tamper checks)
+   ├── Correlation Engine (entities, relationships w/ match_strength & disclaimer, timeline)
+   └── Reporting Engine (JSON w/ integrity_sha256 + pure-Python PDF 1.4)
+        │
+        ▼
+Dual-Dialect DB (SQLite dev / PostgreSQL 15 pooled via psycopg_pool) — Migration 003
+```

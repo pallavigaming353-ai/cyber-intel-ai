@@ -26,9 +26,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run SQLite backend security and regression tests
+      - name: Run SQLite backend security, regression, and P2 OSINT tests
         run: |
-          python -m unittest tests/test_phase1.py tests/test_p0_security.py -v
+          python -m unittest tests/test_phase1.py tests/test_p0_security.py tests/test_p2_osint.py -v
 
   postgres-integration-tests:
     runs-on: ubuntu-latest
@@ -82,7 +82,7 @@ jobs:
               raise SystemExit('PostgreSQL 15 did not become ready in time')
           "
 
-      - name: Apply migrations 001 and 002 and verify tracking
+      - name: Apply migrations 001, 002, and 003 and verify tracking
         run: |
           python -c "
           import os
@@ -92,12 +92,13 @@ jobs:
           print('Applied migrations:', applied)
           assert '001_phase1_foundation.sql' in applied
           assert '002_p0_security_hardening.sql' in applied
+          assert '003_osint_intelligence_engine.sql' in applied
           db.close()
           "
 
-      - name: Run live PostgreSQL 15 integration & case isolation tests
+      - name: Run live PostgreSQL 15 integration, case isolation, and P2 OSINT tests
         run: |
-          python -m unittest tests.test_postgres_integration tests.test_p0_security.P0SecurityHardeningTests.test_14_postgres_case_isolation_live -v
+          python -m unittest tests.test_postgres_integration tests.test_p0_security.P0SecurityHardeningTests.test_14_postgres_case_isolation_live tests.test_p2_osint.LivePostgres15P2OSINTTests -v
 
   frontend-build:
     runs-on: ubuntu-latest

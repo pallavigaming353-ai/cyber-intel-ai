@@ -1,5 +1,26 @@
 # Development Changelog
 
+## `feature/p2-osint-engine` (P2-A through P2-D — Working OSINT Intelligence Engine)
+
+### Added
+- **OSINT Core & Orchestrator:** `backend/app/osint/{base,validators,tool_runner,registry,orchestrator}.py` — unified observation schema, strict identifier normalization, 6-tool allowlisted CLI runner (`shell=False`, arg regex, stripped env, timeouts/byte caps), 25-provider registry, bounded concurrent execution with retries, cancellation, rate limiting, and partial-result safety.
+- **OSINT Providers:** `backend/app/osint/providers/{domain,username,email,ip,web,phone,mock_provider}.py` — live keyless adapters (RDAP, DNS DoH/`dnspython`, CT `crt.sh`, GitHub, GitLab, Email MX/SPF/DMARC, IP RDAP/`ipwho.is`, Wayback, urlscan.io, SSRF-pinned page metadata, offline `python-phonenumbers`), optional key-gated adapters (HIBP, IPinfo, AbuseIPDB, VirusTotal, GreyNoise, Google CSE), allowlisted CLI adapters (`subfinder`, `dnsx`, `amass`, `maigret`, `sherlock`, `theHarvester`), and explicit opt-in `mock_offline_test`.
+- **Evidence Vault:** `backend/app/evidence/vault.py` — content-addressed SHA-256 blobs (`0o444`), path-traversal guard, per-case duplicate detection, integrity re-verification, `409 Conflict` refusal on tampering, and audit logging.
+- **Entity Correlation & Reporting:** `backend/app/correlation/engine.py` (graph nodes/edges, `confirmed_exact`/`corroborated`/`possible_lead`, rationale/limitations, attribution disclaimer, chronological timeline) and `backend/app/reporting/pdf_generator.py` (JSON report with `integrity_sha256` and pure-Python multi-page PDF 1.4).
+- **Database Migration & API Router:** `backend/migrations/003_osint_intelligence_engine.sql` (`run_id_counters`, `evidence_id_counters`, `generate_next_prefixed_id()`, `osint_runs`, `provider_executions`, `osint_observations`, `evidence_artifacts`, `intel_entities`, `intel_relationships`, `timeline_events`, `case_reports`) and `backend/app/routers/osint.py` (17 case-authorized routes).
+- **React Workspace UI:** `frontend/src/api/osint.ts`, `frontend/src/pages/ProvidersPage.tsx`, and `frontend/src/pages/CaseWorkspacePage.tsx` (Run Wizard & Provider Status, Observations + Source/Confidence Inspector Modal + Analyst Verify, Evidence Vault, interactive SVG Entity Graph, Timeline, JSON/PDF Reports).
+- **Tests:** `backend/tests/test_p2_osint.py` (unit, mocked providers, full SQLite E2E workflow + tamper `409` + cross-case `403`, opt-in live public smoke tests, live PG15 migration `003` + concurrent ID generation).
+- **Docs:** `docs/{TOOL_INVENTORY,TOOL_EVALUATION,API_INTEGRATIONS,SECURITY_AND_PRIVACY,TEST_RESULTS}.md`.
+
+### Changed
+- `backend/requirements.txt`: Added `phonenumbers>=8.13.0` and `dnspython>=2.6.0`.
+- `backend/app/config.py`, `.env.example`, `.gitignore`: Added server-side OSINT/Evidence Vault settings and ignored runtime `data/`.
+- `backend/app/security_net.py`: Added `safe_get_json()` with hop-0 + redirect DNS pinning and cross-origin credential stripping.
+- `backend/app/database.py`: Mirrored migration `003` into SQLite schema and added `generate_next_run_id()` / `generate_next_evidence_id()`.
+- `backend/app/main.py`: Wired `EvidenceVault`, `InvestigationOrchestrator`, and `osint.router`.
+- `frontend/src/{types/api.ts,App.tsx,layouts/AppLayout.tsx,pages/CasesPage.tsx}`: Added P2 TS contracts and routed `providers` + `workspace`.
+- `.github/workflows/ci.yml`: Added `tests/test_p2_osint.py` to SQLite job and migration `003` + `LivePostgres15P2OSINTTests` to PG15 job.
+
 ## `feature/p1-frontend-postgres` (P1a + P1b)
 
 ### Added

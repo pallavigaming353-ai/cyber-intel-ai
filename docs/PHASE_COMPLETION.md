@@ -1,28 +1,22 @@
-# Phase Completion Report — P1a + P1b
+# Phase Completion Report — P2 OSINT Intelligence Engine
 
-> **Branch:** `feature/p1-frontend-postgres` (branched from `security/p0-hardening @ 24cd778`)
-> **Status:** Complete locally and pushed for CI/review — **NOT merged into `main`, NOT deployed**
+> **Branch:** `feature/p2-osint-engine` (branched from `feature/p1-frontend-postgres @ dc2edee`)
+> **Status:** Complete locally — **NOT merged into `main`, NOT deployed**
 
-## Completed Scope
+## Delivered Milestones (P2-A through P2-D)
+- **P2-A — Execution Foundation:** Provider interface, `ControlledToolRunner` (6-tool allowlist), `InvestigationOrchestrator` (concurrent, timeout/retry/cancel/rate-limit), migration `003` (`osint_runs`, `provider_executions`, `osint_observations`, etc.), and live RDAP + DNS + CT domain investigation API.
+- **P2-B — Multi-Identifier Intelligence:** Real keyless adapters for username (`username_gitlab`, `username_github`), email (`email_dns_auth`), IP (`ip_rdap`, `ip_ipwho`), web (`web_wayback`, `web_urlscan`, `web_metadata`), and offline phone (`phone_libphonenumber`). Key-gated adapters implemented & mock-tested (`email_hibp`, `ip_ipinfo`, `ip_abuseipdb`, `threat_virustotal`, `ip_greynoise`, `web_google_cse`). Optional CLI adapters implemented (`subfinder`, `dnsx`, `amass`, `maigret`, `sherlock`, `theHarvester`).
+- **P2-C — Evidence Vault & Correlation:** SHA-256 content-addressed vault (`0o444`, duplicate detection, integrity verify, `409` tamper refusal), entity correlation graph (`confirmed_exact`/`corroborated`/`possible_lead` + disclaimer), and chronological timeline.
+- **P2-D — React Workspace & Reports:** `ProvidersPage.tsx`, `CaseWorkspacePage.tsx` (6 live tabs wired to backend APIs, interactive SVG graph, inspector modal, analyst verification), JSON & pure-Python PDF 1.4 exports, and comprehensive automated tests.
 
-- **P1a — React + TypeScript + Vite Frontend:** Complete dark-navy workspace migrating Auth (login/register/logout/session/rotation/pending/rejected/suspended), Cases (list/create/detail/update/share), and Admin (overview KPIs, approvals, officer search/role/suspend/reactivate/revoke, audit logs + SHA-256 chain verifier). Uses `HttpOnly` cookies + `X-CSRF-Token`, zero `localStorage` tokens, zero unsafe HTML rendering. FastAPI serves `frontend/dist` with `backend/app/static/` retained as fallback.
-- **P1b — Dual-Dialect PostgreSQL Runtime:** `psycopg` v3 + `psycopg_pool.ConnectionPool`, explicit `lifespan` pool close, `schema_migrations` SHA-256 tracking, advisory locks for migrations and audit chain appends, `case_id_counters` + `generate_next_case_id()` parity, `db.ping()` diagnostics, and **7 live PostgreSQL 15 tests passing**.
-- **CI Hardening:** PostgreSQL 15 service container job applying migrations `001` + `002`, enforced Vite build & security grep, and multi-stage non-root Docker verification.
-- **End-to-End Verification:** Playwright Chromium test verified login, `HttpOnly` cookie isolation, CSRF-protected case creation on PG15, admin views, audit chain verification, and logout.
+## Merge Order & Unresolved Blockers
+- Pending human review/merge order: `security/p0-hardening` (PR #2) → `main`, then `feature/p1-frontend-postgres` → `main`, then `feature/p2-osint-engine` → `main`.
+- Optional third-party API keys remain unset (`not_configured`).
+- Optional CLI binaries (`subfinder`, `dnsx`, `amass`, `maigret`, `sherlock`, `theHarvester`) are not installed in the base container (`tool_missing`).
+- In this remote sandbox VM, `api.github.com` resolves to private IP `192.168.0.6` via internal proxy and is intentionally blocked by our SSRF guard.
 
-## Pre-Flight Blocker Documented
-
-- `security/p0-hardening` (`24cd778`) has **not** yet been merged into `main` (`86fdff3`). Per protected-action rules, `main` was not modified. Merge order should be: `security/p0-hardening` → `main`, then `feature/p1-frontend-postgres` → `main`.
-
-## Deferred Scope
-
-- Draft PR #1's `org_governance.py` (`005`) and `intel/` workers (`006`) remain deferred.
-- `backend/app/static/` fallback remains retained pending final staging review sign-off.
-- PostgreSQL Row-Level Security (RLS) policies remain planned prior to multi-cell rollout.
-
-## Recommended Next Phase (P2 — OSINT Adapter Foundation)
-
-1. Selectively adopt and harden `backend/app/osint/` (`domain`, `email_intel`, `ip_intel`, `username`, `web`, `quality`) wired to `backend/app/security_net.py` (hop-0 + redirect DNS pinning and cross-origin credential header stripping).
-2. Add `phonenumbers` library for real offline E.164 phone intelligence.
-3. Add `003_osint_evidence.sql` (`osint_runs`, `osint_findings`, `evidence_records`, `export_logs`) and integrate `pdf_generator.py`.
-4. Build the React `OsintSearchPage.tsx` and retire `backend/app/static/` in a controlled change once parity is verified.
+## Recommended Next Milestone (P3)
+1. Optionally install vetted Go/Python OSINT CLI tools (`subfinder`, `dnsx`, `maigret`) in a dedicated non-root worker container.
+2. Add PostgreSQL Row-Level Security (RLS) policies prior to multi-cell production rollout.
+3. Configure optional API keys via secret manager in staging to enable live HIBP, IPinfo, AbuseIPDB, VirusTotal, GreyNoise, and Google CSE enrichment.
+4. Retire legacy `backend/app/static/` fallback once staging sign-off completes.
