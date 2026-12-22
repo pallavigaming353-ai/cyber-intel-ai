@@ -1,0 +1,36 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #080d1a;
+    color: #e2e8f0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  }
+}
+
+@layer components {
+  .intel-card {
+    @apply rounded-xl border border-intel-border bg-intel-surface p-5 shadow-lg shadow-black/20;
+  }
+  .intel-input {
+    @apply w-full rounded-lg border border-intel-border bg-[#0a1224] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-intel-glow focus:outline-none focus:ring-1 focus:ring-intel-glow;
+  }
+  .intel-label {
+    @apply mb-1 block text-xs font-medium uppercase tracking-wider text-slate-400;
+  }
+  .intel-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-intel-accent px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-intel-glow disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .intel-btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-intel-border bg-intel-panel px-3 py-1.5 text-sm font-medium text-slate-200 transition hover:border-intel-glow/60 hover:text-white focus:outline-none focus:ring-2 focus:ring-intel-glow disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .intel-btn-ok {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .intel-btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-red-600 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-red-500 focus:outline-none focus:ring-2 focus:ring-red-400 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+}
