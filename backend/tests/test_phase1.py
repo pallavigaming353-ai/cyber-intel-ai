@@ -50,6 +50,7 @@ class CyberIntelPhase1Tests(unittest.TestCase):
             bootstrap_super_admin_email="superadmin@cyberintel.test.gov.in",
             bootstrap_super_admin_password="SuperAdmin!TestPassword2026",
             bootstrap_super_admin_name="Synthetic Nodal Super Admin",
+            bootstrap_must_rotate_password=False,
             rate_limit_auth_per_minute=200,
         )
         self.app = create_app(
