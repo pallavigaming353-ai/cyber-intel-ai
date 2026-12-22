@@ -27,7 +27,6 @@
       line-height: 1.5;
     }
     .hidden { display: none !important; }
-    /* Auth Shell */
     .auth-wrap {
       min-height: 100vh;
       display: flex;
@@ -83,7 +82,6 @@
     }
     .alert.err { border-color: rgba(239,68,68,.5); color: #fecaca; background: rgba(239,68,68,.12); }
     .alert.ok { border-color: rgba(16,185,129,.5); color: #a7f3d0; background: rgba(16,185,129,.12); }
-    /* App Layout */
     .layout { display: grid; grid-template-columns: 250px 1fr; min-height: 100vh; }
     .sidebar {
       background: var(--surface); border-right: 1px solid var(--border);
@@ -130,30 +128,30 @@
       <div class="brand"><span class="brand-dot"></span><h1>CYBER INTEL AI</h1></div>
       <p class="tagline">One Platform. Multiple Intelligence Sources. Smarter Investigations.</p>
       <div class="tabs">
-        <button id="tab-login" class="tab-btn active" onclick="switchAuthTab('login')">Officer Sign In</button>
-        <button id="tab-reg" class="tab-btn" onclick="switchAuthTab('register')">Request Access</button>
+        <button id="tab-login" class="tab-btn active" type="button" data-auth-tab="login">Officer Sign In</button>
+        <button id="tab-reg" class="tab-btn" type="button" data-auth-tab="register">Request Access</button>
       </div>
 
-      <form id="login-form" onsubmit="handleLogin(event)">
-        <label>Official Email</label>
+      <form id="login-form">
+        <label for="login-email">Official Email</label>
         <input id="login-email" type="email" required placeholder="officer@agency.gov.in" />
-        <label>Password</label>
+        <label for="login-pass">Password</label>
         <input id="login-pass" type="password" required placeholder="••••••••••••" />
         <button class="btn" style="width:100%;margin-top:16px" type="submit">Sign In</button>
       </form>
 
-      <form id="reg-form" class="hidden" onsubmit="handleRegister(event)">
-        <label>Full Name</label>
+      <form id="reg-form" class="hidden">
+        <label for="reg-name">Full Name</label>
         <input id="reg-name" required placeholder="Inspector A. Sharma" />
-        <label>Official Email</label>
+        <label for="reg-email">Official Email</label>
         <input id="reg-email" type="email" required placeholder="inspector@police.gov.in" />
-        <label>Password (min 10 chars)</label>
+        <label for="reg-pass">Password (min 10 chars)</label>
         <input id="reg-pass" type="password" required minlength="10" />
-        <label>Department / Unit</label>
+        <label for="reg-dept">Department / Unit</label>
         <input id="reg-dept" required placeholder="State Cyber Crime Cell" />
-        <label>Designation / Rank</label>
+        <label for="reg-desig">Designation / Rank</label>
         <input id="reg-desig" required placeholder="Inspector" />
-        <label>Assigned Jurisdiction</label>
+        <label for="reg-juris">Assigned Jurisdiction</label>
         <input id="reg-juris" required placeholder="District HQ" />
         <button class="btn" style="width:100%;margin-top:16px" type="submit">Submit Registration for Admin Approval</button>
       </form>
@@ -166,20 +164,20 @@
     <aside class="sidebar">
       <div class="brand" style="padding:6px 8px"><span class="brand-dot"></span><h1>CYBER INTEL AI</h1></div>
       <div class="nav-section">Investigations</div>
-      <div class="nav-item active" onclick="showPanel('panel-home', this)">Dashboard</div>
-      <div class="nav-item" onclick="showPanel('panel-cases', this)">Investigation Cases</div>
-      <div class="nav-section">OSINT Modules (Phase 3)</div>
-      <div class="nav-item" style="opacity:.55">Phone / Email / User <span class="badge">P3</span></div>
-      <div class="nav-item" style="opacity:.55">Domain / IP / Threat <span class="badge">P3</span></div>
+      <div class="nav-item active" data-panel="panel-home">Dashboard</div>
+      <div class="nav-item" data-panel="panel-cases">Investigation Cases</div>
+      <div class="nav-section">OSINT Modules (P2+)</div>
+      <div class="nav-item" style="opacity:.55">Phone / Email / User <span class="badge">P2</span></div>
+      <div class="nav-item" style="opacity:.55">Domain / IP / Threat <span class="badge">P2</span></div>
       <div id="admin-nav" class="hidden">
         <div class="nav-section">Admin Control Panel</div>
-        <div class="nav-item" onclick="showPanel('panel-admin-overview', this)">Overview & Approvals</div>
-        <div class="nav-item" onclick="showPanel('panel-officers', this)">Officer Directory</div>
-        <div class="nav-item" onclick="showPanel('panel-audit', this)">Tamper-Evident Audit</div>
+        <div class="nav-item" data-panel="panel-admin-overview">Overview &amp; Approvals</div>
+        <div class="nav-item" data-panel="panel-officers">Officer Directory</div>
+        <div class="nav-item" data-panel="panel-audit">Tamper-Evident Audit</div>
       </div>
       <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--border)">
         <div id="me-badge" style="font-size:0.78rem;color:var(--muted);margin-bottom:8px"></div>
-        <button class="btn btn-ghost btn-sm" style="width:100%" onclick="handleLogout()">Sign Out</button>
+        <button id="logout-btn" class="btn btn-ghost btn-sm" style="width:100%" type="button">Sign Out</button>
       </div>
     </aside>
 
@@ -190,6 +188,20 @@
           <span style="font-size:0.82rem;color:var(--muted)">Authorised Law-Enforcement Access Only • All Actions Logged</span>
         </div>
         <div id="officer-id-pill"></div>
+      </div>
+
+      <!-- MANDATORY PASSWORD ROTATION BANNER -->
+      <div id="rotate-banner" class="card hidden" style="border-color:var(--danger)">
+        <h3 style="color:#f87171;margin-bottom:6px">Mandatory Password Rotation Required</h3>
+        <p style="font-size:0.88rem;color:var(--muted);margin-bottom:10px">
+          You must rotate your initial bootstrap password before accessing investigations or admin controls.
+        </p>
+        <form id="rotate-form" style="display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end">
+          <div><label for="rot-cur">Current Password</label><input id="rot-cur" type="password" required /></div>
+          <div><label for="rot-new">New Password (min 12 chars)</label><input id="rot-new" type="password" required minlength="12" /></div>
+          <button class="btn btn-danger" type="submit">Rotate Password</button>
+        </form>
+        <div id="rot-msg" class="alert hidden"></div>
       </div>
 
       <!-- PENDING LOCK BANNER -->
@@ -212,11 +224,11 @@
       <section id="panel-cases" class="hidden">
         <div class="card">
           <h3 style="margin-bottom:12px">Open New Lawful Investigation</h3>
-          <form onsubmit="handleCreateCase(event)" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-            <div><label>Case Reference (FIR / Diary No.)</label><input id="c-ref" required placeholder="FIR-2026-0142" /></div>
-            <div><label>Investigation Title</label><input id="c-title" required placeholder="Phishing Domain Inquiry" /></div>
+          <form id="case-form" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div><label for="c-ref">Case Reference (FIR / Diary No.)</label><input id="c-ref" required placeholder="FIR-2026-0142" /></div>
+            <div><label for="c-title">Investigation Title</label><input id="c-title" required placeholder="Phishing Domain Inquiry" /></div>
             <div>
-              <label>Identifier Type</label>
+              <label for="c-type">Identifier Type</label>
               <select id="c-type">
                 <option value="phone">Phone Number</option>
                 <option value="email">Email Address</option>
@@ -226,8 +238,8 @@
                 <option value="social_url">Social Profile URL</option>
               </select>
             </div>
-            <div><label>Identifier Value</label><input id="c-val" required placeholder="example-phish.invalid" /></div>
-            <div style="grid-column:1/-1"><label>Lawful Investigation Purpose</label><textarea id="c-purpose" rows="2" required minlength="10" placeholder="Authorised OSINT verification pursuant to registered complaint..."></textarea></div>
+            <div><label for="c-val">Identifier Value</label><input id="c-val" required placeholder="example-phish.invalid" /></div>
+            <div style="grid-column:1/-1"><label for="c-purpose">Lawful Investigation Purpose</label><textarea id="c-purpose" rows="2" required minlength="10" placeholder="Authorised OSINT verification pursuant to registered complaint..."></textarea></div>
             <div><button class="btn" type="submit">Create Case</button></div>
           </form>
           <div id="case-msg" class="alert hidden"></div>
@@ -262,7 +274,7 @@
             <h3>Cryptographic Audit Log Integrity (SHA-256 Chain)</h3>
             <p id="audit-verify-out" style="font-size:0.85rem;color:var(--muted);margin-top:4px">Click verify to recompute the entire hash chain.</p>
           </div>
-          <button class="btn btn-ok" onclick="verifyAuditChain()">Verify Integrity</button>
+          <button id="verify-audit-btn" class="btn btn-ok" type="button">Verify Integrity</button>
         </div>
         <div class="card">
           <table><thead><tr><th>Seq</th><th>Timestamp</th><th>Officer ID</th><th>Action</th><th>Severity</th><th>Hash (prefix)</th></tr></thead><tbody id="audit-body"></tbody></table>
@@ -271,216 +283,6 @@
     </main>
   </div>
 
-  <script>
-    const API = '/api/v1';
-    let token = localStorage.getItem('cia_token') || '';
-    let currentOfficer = null;
-
-    function switchAuthTab(tab) {
-      document.getElementById('tab-login').classList.toggle('active', tab === 'login');
-      document.getElementById('tab-reg').classList.toggle('active', tab === 'register');
-      document.getElementById('login-form').classList.toggle('hidden', tab !== 'login');
-      document.getElementById('reg-form').classList.toggle('hidden', tab !== 'register');
-    }
-
-    function showMsg(elId, text, ok) {
-      const el = document.getElementById(elId);
-      el.textContent = text;
-      el.className = 'alert ' + (ok ? 'ok' : 'err');
-    }
-
-    async function apiFetch(path, opts = {}) {
-      const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
-      if (token) headers['Authorization'] = 'Bearer ' + token;
-      const res = await fetch(API + path, Object.assign({}, opts, { headers }));
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || 'Request failed');
-      return data;
-    }
-
-    async function handleLogin(e) {
-      e.preventDefault();
-      try {
-        const res = await apiFetch('/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({
-            email: document.getElementById('login-email').value,
-            password: document.getElementById('login-pass').value,
-          }),
-        });
-        token = res.access_token;
-        localStorage.setItem('cia_token', token);
-        await loadSession();
-      } catch (err) { showMsg('auth-msg', err.message, false); }
-    }
-
-    async function handleRegister(e) {
-      e.preventDefault();
-      try {
-        await apiFetch('/auth/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            full_name: document.getElementById('reg-name').value,
-            email: document.getElementById('reg-email').value,
-            password: document.getElementById('reg-pass').value,
-            department: document.getElementById('reg-dept').value,
-            designation: document.getElementById('reg-desig').value,
-            jurisdiction: document.getElementById('reg-juris').value,
-          }),
-        });
-        showMsg('auth-msg', 'Registration submitted! Awaiting Admin verification & Officer ID issuance.', true);
-        switchAuthTab('login');
-      } catch (err) { showMsg('auth-msg', err.message, false); }
-    }
-
-    async function handleLogout() {
-      try { await apiFetch('/auth/logout', { method: 'POST' }); } catch {}
-      token = '';
-      localStorage.removeItem('cia_token');
-      location.reload();
-    }
-
-    async function loadSession() {
-      if (!token) return;
-      try {
-        currentOfficer = await apiFetch('/auth/me');
-        document.getElementById('auth-view').classList.add('hidden');
-        document.getElementById('app-view').classList.remove('hidden');
-        document.getElementById('me-badge').innerHTML = `${currentOfficer.full_name}<br><code>${currentOfficer.role}</code>`;
-        document.getElementById('officer-id-pill').innerHTML = currentOfficer.officer_id
-          ? `<span class="badge ok">${currentOfficer.officer_id}</span>`
-          : `<span class="badge warn">PENDING APPROVAL</span>`;
-        document.getElementById('pending-banner').classList.toggle('hidden', currentOfficer.account_status === 'approved');
-        document.getElementById('profile-details').innerHTML = `
-          <p><strong>Name:</strong> ${currentOfficer.full_name} &nbsp;|&nbsp; <strong>Officer ID:</strong> <code>${currentOfficer.officer_id || 'Not yet assigned'}</code></p>
-          <p><strong>Department:</strong> ${currentOfficer.department} &nbsp;|&nbsp; <strong>Jurisdiction:</strong> ${currentOfficer.jurisdiction}</p>
-          <p><strong>Status:</strong> ${currentOfficer.account_status.toUpperCase()} &nbsp;|&nbsp; <strong>Permissions:</strong> ${currentOfficer.permissions.join(', ') || 'None (Pending Approval)'}</p>
-        `;
-        const isAdmin = currentOfficer.permissions.includes('admin:overview');
-        document.getElementById('admin-nav').classList.toggle('hidden', !isAdmin);
-      } catch {
-        token = '';
-        localStorage.removeItem('cia_token');
-      }
-    }
-
-    function showPanel(id, navEl) {
-      document.querySelectorAll('main section').forEach(s => s.classList.add('hidden'));
-      document.getElementById(id).classList.remove('hidden');
-      document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-      if (navEl) navEl.classList.add('active');
-      if (id === 'panel-cases') loadCases();
-      if (id === 'panel-admin-overview') loadAdminOverview();
-      if (id === 'panel-officers') loadOfficers();
-      if (id === 'panel-audit') loadAuditLogs();
-    }
-
-    async function handleCreateCase(e) {
-      e.preventDefault();
-      try {
-        const created = await apiFetch('/investigations', {
-          method: 'POST',
-          body: JSON.stringify({
-            case_reference: document.getElementById('c-ref').value,
-            title: document.getElementById('c-title').value,
-            identifier_type: document.getElementById('c-type').value,
-            identifier_value: document.getElementById('c-val').value,
-            lawful_purpose: document.getElementById('c-purpose').value,
-          }),
-        });
-        showMsg('case-msg', `Case ${created.case_id} created and audit-logged.`, true);
-        loadCases();
-      } catch (err) { showMsg('case-msg', err.message, false); }
-    }
-
-    async function loadCases() {
-      try {
-        const list = await apiFetch('/investigations');
-        document.getElementById('cases-body').innerHTML = list.map(c =>
-          `<tr><td><code>${c.case_id}</code></td><td>${c.case_reference}</td><td>${c.title}</td><td>${c.identifier_type}: ${c.identifier_value}</td><td><code>${c.owner_officer_id}</code></td></tr>`
-        ).join('') || '<tr><td colspan="5" style="color:var(--muted)">No cases yet.</td></tr>';
-      } catch (err) {
-        document.getElementById('cases-body').innerHTML = `<tr><td colspan="5" style="color:var(--warn)">${err.message}</td></tr>`;
-      }
-    }
-
-    async function loadAdminOverview() {
-      const ov = await apiFetch('/admin/overview');
-      document.getElementById('admin-kpis').innerHTML = [
-        ['Total Officers', ov.total_officers],
-        ['Approved', ov.approved_officers],
-        ['Pending Approvals', ov.pending_approvals],
-        ['Security Alerts', ov.security_alerts],
-      ].map(([l, v]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div></div>`).join('');
-
-      const pending = await apiFetch('/admin/officers?account_status=pending');
-      document.getElementById('pending-body').innerHTML = pending.map(o => `
-        <tr>
-          <td>${o.full_name}</td><td>${o.email}</td><td>${o.department}</td><td>${o.auth_provider}</td>
-          <td>
-            <button class="btn btn-ok btn-sm" onclick="approveOfficer('${o.id}')">Approve & Issue ID</button>
-            <button class="btn btn-danger btn-sm" onclick="rejectOfficer('${o.id}')">Reject</button>
-          </td>
-        </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No pending requests.</td></tr>';
-    }
-
-    async function approveOfficer(id) {
-      const note = prompt('Enter offline verification reference (e.g. Badge/Memo #):', 'Verified official credentials');
-      if (!note) return;
-      await apiFetch(`/admin/officers/${id}/approve`, {
-        method: 'POST',
-        body: JSON.stringify({ role: 'investigating_officer', verification_note: note }),
-      });
-      loadAdminOverview();
-    }
-
-    async function rejectOfficer(id) {
-      const reason = prompt('Enter rejection reason:');
-      if (!reason) return;
-      await apiFetch(`/admin/officers/${id}/reject`, {
-        method: 'POST',
-        body: JSON.stringify({ reason }),
-      });
-      loadAdminOverview();
-    }
-
-    async function loadOfficers() {
-      const list = await apiFetch('/admin/officers');
-      document.getElementById('officers-body').innerHTML = list.map(o => `
-        <tr>
-          <td><code>${o.officer_id || '—'}</code></td><td>${o.full_name}</td><td>${o.role}</td><td>${o.department}</td>
-          <td><span class="badge ${o.account_status === 'approved' ? 'ok' : o.account_status === 'suspended' ? 'danger' : 'warn'}">${o.account_status}</span></td>
-          <td>
-            ${o.account_status === 'approved' ? `<button class="btn btn-danger btn-sm" onclick="suspendOfficer('${o.id}')">Suspend</button>` : ''}
-          </td>
-        </tr>`).join('');
-    }
-
-    async function suspendOfficer(id) {
-      const reason = prompt('Enter suspension reason:');
-      if (!reason) return;
-      await apiFetch(`/admin/officers/${id}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) });
-      loadOfficers();
-    }
-
-    async function loadAuditLogs() {
-      const logs = await apiFetch('/admin/audit-logs?limit=40');
-      document.getElementById('audit-body').innerHTML = logs.map(l => `
-        <tr>
-          <td>${l.seq}</td><td>${l.timestamp}</td><td><code>${l.actor_officer_id || '—'}</code></td>
-          <td>${l.action}</td><td><span class="badge ${l.severity === 'security_alert' ? 'danger' : l.severity === 'warning' ? 'warn' : ''}">${l.severity}</span></td>
-          <td><code>${l.entry_hash.slice(0, 14)}…</code></td>
-        </tr>`).join('');
-    }
-
-    async function verifyAuditChain() {
-      const r = await apiFetch('/admin/audit-logs/verify');
-      document.getElementById('audit-verify-out').innerHTML = r.valid
-        ? `<span style="color:var(--ok)">✓ Verified intact across ${r.total_entries} audit entries.</span>`
-        : `<span style="color:var(--danger)">✗ Tampering detected at seq ${r.broken_at_seq}: ${r.detail}</span>`;
-    }
-
-    loadSession();
-  </script>
+  <script src="/static/app.js"></script>
 </body>
 </html>
